@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens — modelled on the Shopify admin (Polaris) look.
+ * Use the generated utilities: bg-canvas, bg-surface, bg-surface-muted, text-ink, text-subdued,
+ * border-line, bg-nav, text-accent, bg-badge-*, text-badge-*-ink …
+ */
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-canvas: #f1f1f1;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f7f7f7;
+  --color-surface-hover: #f6f6f6;
+  --color-surface-selected: #f1f1f1;
+  --color-sidebar: #ebebeb;
+  --color-nav: #1a1a1a;
+  --color-nav-ink: #e3e3e3;
+  --color-line: #e3e3e3;
+  --color-line-strong: #cccccc;
+  --color-ink: #303030;
+  --color-subdued: #616161;
+  --color-faint: #8a8a8a;
+  --color-accent: #005bd3;
+  --color-accent-hover: #004299;
+  --color-primary: #303030;
+  --color-primary-hover: #1a1a1a;
+  --color-positive: #29845a;
+  --color-negative: #c70a24;
+
+  /* Chart palette: current period, comparison period, categorical */
+  --color-chart-1: #4b9bf0;
+  --color-chart-1-soft: #a9cdf7;
+  --color-chart-2: #2a6db3;
+  --color-chart-3: #7cc4a6;
+  --color-chart-4: #f2b84b;
+  --color-chart-5: #b48ce6;
+  --color-chart-grid: #ebebeb;
+
+  /* Badges (Polaris tones) */
+  --color-badge-neutral: #e3e3e3;
+  --color-badge-neutral-ink: #616161;
+  --color-badge-success: #affebf;
+  --color-badge-success-ink: #014b40;
+  --color-badge-info: #e0f0ff;
+  --color-badge-info-ink: #00527c;
+  --color-badge-attention: #ffeb78;
+  --color-badge-attention-ink: #4f4700;
+  --color-badge-warning: #ffd6a4;
+  --color-badge-warning-ink: #5e4200;
+  --color-badge-critical: #fedad9;
+  --color-badge-critical-ink: #8e0b21;
+
+  --radius-card: 12px;
+  --shadow-card: 0 1px 0 0 rgba(26, 26, 26, 0.07), inset 0 -1px 0 0 rgba(0, 0, 0, 0.13),
+    inset 1px 0 0 0 rgba(0, 0, 0, 0.13), inset -1px 0 0 0 rgba(0, 0, 0, 0.13),
+    inset 0 1px 0 0 rgba(204, 204, 204, 0.5);
+  --shadow-popover: 0 4px 6px -2px rgba(26, 26, 26, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --shadow-button: 0 -1px 0 0 #b5b5b5 inset, 0 0 0 1px rgba(0, 0, 0, 0.1) inset,
+    0 0.5px 0 1.5px #fff inset;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Tabular figures everywhere numbers line up (tables, KPIs). */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thin progress bar shown while a URL-driven filter transition is pending. */
+@keyframes sa-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.sa-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 33%;
+  background: var(--color-accent);
+  animation: sa-indeterminate 1s ease-in-out infinite;
+}
+
+@keyframes sa-shimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, #ebebeb 0px, #f5f5f5 80px, #ebebeb 160px);
+  background-size: 800px 100%;
+  animation: sa-shimmer 1.4s linear infinite;
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton, .sa-progress::after { animation: none; }
+}
