@@ -2,6 +2,7 @@ import "server-only";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
+import { demoStoreConfig } from "@/lib/shopify/demo";
 
 /**
  * Store credentials live server-side only:
@@ -91,7 +92,13 @@ export function storeIdFromDomain(domain: string): string {
 
 let fileCache: { mtimeMs: number; stores: StoreConfig[] } | null = null;
 
+/**
+ * Never throws: an unreadable file or an entry whose secret can't be decrypted (typically APP_SECRET
+ * changed since it was saved) is logged and skipped, so one bad entry can't take down every page.
+ * Re-saving the store on the Connect page re-encrypts it with the current APP_SECRET.
+ */
 async function readFileStores(): Promise<StoreConfig[]> {
+  if (!canWriteStores()) return [];
   let stat;
   try {
     stat = await fs.stat(DATA_FILE);
@@ -99,23 +106,46 @@ async function readFileStores(): Promise<StoreConfig[]> {
     return [];
   }
   if (fileCache && fileCache.mtimeMs === stat.mtimeMs) return fileCache.stores;
-  const raw = JSON.parse(await fs.readFile(DATA_FILE, "utf8")) as FileShape;
-  const stores = (raw.stores ?? []).map<StoreConfig>((s) => ({
-    id: s.id,
-    domain: s.domain,
-    label: s.label,
-    clientId: s.clientId,
-    clientSecret: decryptSecret(s.clientSecretEnc),
-    paypal: s.paypal
-      ? {
-          clientId: s.paypal.clientId,
-          clientSecret: decryptSecret(s.paypal.clientSecretEnc),
-          sandbox: s.paypal.sandbox,
-        }
-      : undefined,
-    source: "file",
-    createdAt: s.createdAt,
-  }));
+  let raw: FileShape | null = null;
+  try {
+    raw = JSON.parse(await fs.readFile(DATA_FILE, "utf8")) as FileShape;
+  } catch {
+    // no error details: the parser message can quote file content
+    console.error("[stores] data/stores.json is not valid JSON — ignoring the stores saved on this server");
+  }
+  const stores: StoreConfig[] = [];
+  for (const s of Array.isArray(raw?.stores) ? raw.stores : []) {
+    let clientSecret: string;
+    try {
+      clientSecret = decryptSecret(s.clientSecretEnc);
+    } catch (e) {
+      console.error(
+        `[stores] Skipping ${s.domain}: its saved client secret can't be decrypted (was APP_SECRET changed?). ` +
+          `Enter the store again on the Connect page. (${(e as Error).message})`,
+      );
+      continue;
+    }
+    let paypal: PayPalCredentials | undefined;
+    if (s.paypal) {
+      try {
+        paypal = { clientId: s.paypal.clientId, clientSecret: decryptSecret(s.paypal.clientSecretEnc), sandbox: s.paypal.sandbox };
+      } catch (e) {
+        console.error(
+          `[stores] ${s.domain}: ignoring its PayPal credentials, the saved secret can't be decrypted. (${(e as Error).message})`,
+        );
+      }
+    }
+    stores.push({
+      id: s.id,
+      domain: s.domain,
+      label: s.label,
+      clientId: s.clientId,
+      clientSecret,
+      paypal,
+      source: "file",
+      createdAt: s.createdAt,
+    });
+  }
   fileCache = { mtimeMs: stat.mtimeMs, stores };
   return stores;
 }
@@ -130,24 +160,59 @@ type EnvStore = {
 
 let envCache: { raw: string; stores: StoreConfig[] } | null = null;
 
+/**
+ * Per-store variables (recommended on Vercel — one value per field, secrets can be "Sensitive"):
+ *   SHOPIFY_STORE_<KEY>_DOMAIN, SHOPIFY_STORE_<KEY>_CLIENT_ID, SHOPIFY_STORE_<KEY>_CLIENT_SECRET
+ *   optional: SHOPIFY_STORE_<KEY>_LABEL, SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID,
+ *             SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_SECRET, SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX=1
+ * Legacy/alternative: SHOPIFY_STORES = JSON array of EnvStore.
+ */
+function collectPrefixedEnvStores(): EnvStore[] {
+  const out: EnvStore[] = [];
+  for (const [name, value] of Object.entries(process.env)) {
+    const m = name.match(/^SHOPIFY_STORE_([A-Z0-9_]+?)_DOMAIN$/);
+    if (!m || !value) continue;
+    const p = `SHOPIFY_STORE_${m[1]}_`;
+    const env = (k: string) => process.env[p + k]?.trim() || undefined;
+    out.push({
+      domain: value.trim(),
+      label: env("LABEL"),
+      clientId: env("CLIENT_ID") ?? "",
+      clientSecret: env("CLIENT_SECRET") ?? "",
+      paypal:
+        env("PAYPAL_CLIENT_ID") && env("PAYPAL_CLIENT_SECRET")
+          ? {
+              clientId: env("PAYPAL_CLIENT_ID")!,
+              clientSecret: env("PAYPAL_CLIENT_SECRET")!,
+              sandbox: env("PAYPAL_SANDBOX") === "1" || env("PAYPAL_SANDBOX") === "true",
+            }
+          : undefined,
+    });
+  }
+  return out.sort((a, b) => a.domain.localeCompare(b.domain));
+}
+
 function readEnvStores(): StoreConfig[] {
-  const raw = process.env.SHOPIFY_STORES?.trim();
-  if (!raw) return [];
-  if (envCache?.raw === raw) return envCache.stores;
-  let parsed: EnvStore[];
-  try {
-    parsed = JSON.parse(raw) as EnvStore[];
-  } catch {
-    console.error("[stores] SHOPIFY_STORES is not valid JSON — ignoring it");
-    return [];
+  const prefixed = collectPrefixedEnvStores();
+  const raw = process.env.SHOPIFY_STORES?.trim() ?? "";
+  const cacheKey = raw + "|" + JSON.stringify(prefixed);
+  if (envCache?.raw === cacheKey) return envCache.stores;
+  let parsed: EnvStore[] = [...prefixed];
+  if (raw) {
+    try {
+      parsed = parsed.concat(JSON.parse(raw) as EnvStore[]);
+    } catch {
+      console.error("[stores] SHOPIFY_STORES is not valid JSON — ignoring it");
+    }
   }
   const stores: StoreConfig[] = [];
   for (const s of parsed) {
     const domain = normalizeShopDomain(s.domain ?? "");
     if (!domain || !s.clientId || !s.clientSecret) {
-      console.error(`[stores] Skipping invalid SHOPIFY_STORES entry: ${s.domain}`);
+      console.error(`[stores] Skipping incomplete store config: ${s.domain || "(no domain)"}`);
       continue;
     }
+    if (stores.some((x) => x.domain === domain)) continue;
     stores.push({
       id: storeIdFromDomain(domain),
       domain,
@@ -161,8 +226,16 @@ function readEnvStores(): StoreConfig[] {
       createdAt: "1970-01-01T00:00:00.000Z",
     });
   }
-  envCache = { raw, stores };
+  envCache = { raw: cacheKey, stores };
   return stores;
+}
+
+/**
+ * The UI "add store" form can only persist on a writable filesystem (local / VPS).
+ * On Vercel the deployment filesystem is read-only → stores come from env vars only.
+ */
+export function canWriteStores(): boolean {
+  return !process.env.VERCEL && process.env.STORES_READONLY !== "1";
 }
 
 /** All configured stores; env entries win over file entries with the same domain. */
@@ -170,7 +243,8 @@ export async function listStores(): Promise<StoreConfig[]> {
   const env = readEnvStores();
   const seen = new Set(env.map((s) => s.domain));
   const file = (await readFileStores()).filter((s) => !seen.has(s.domain));
-  return [...env, ...file];
+  const demo = demoStoreConfig();
+  return demo ? [...env, ...file, demo] : [...env, ...file];
 }
 
 export async function getStore(id: string): Promise<StoreConfig | null> {

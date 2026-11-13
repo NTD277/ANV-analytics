@@ -3,7 +3,10 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 
 /**
  * AES-256-GCM encryption for secrets stored on disk (Shopify / PayPal client secrets).
- * The key is derived from APP_SECRET, so the data file is useless without the env var.
+ * The key is derived from APP_SECRET only, so the data file is useless without the env var.
+ * Changing APP_SECRET makes every saved secret undecryptable (those stores are skipped and must be
+ * entered again) — to log everyone out, change APP_PASSWORD or bump SESSION_VERSION instead
+ * (lib/auth/session.ts), which leaves this key alone.
  * Format: v1.<iv>.<tag>.<ciphertext>  (base64url parts)
  */
 

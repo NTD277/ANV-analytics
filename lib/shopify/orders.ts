@@ -1,0 +1,1050 @@
+import "server-only";
+import { cacheTag } from "next/cache";
+import { autoGranularity, diffDays, isValidYmd, RANGE_PRESETS, type RangeParams } from "@/lib/date-range";
+import { percentChange } from "@/lib/format";
+import { adminGraphql, gidToId, orderGid, type GraphqlError } from "./client";
+import { settle, toDataError, type DataResult } from "./result";
+import { num, runShopifyQL } from "./shopifyql";
+
+/**
+ * Orders list + order detail (Admin GraphQL 2026-10).
+ *
+ * URL → normalized filters (parseOrderFilters, whitelisted) → Shopify search string
+ * (buildOrdersSearchQuery, pure) → cached reads (listOrders / countOrders / getOrder / getOrderMetrics).
+ *
+ * Every cached read RETURNS a DataResult ({ ok: false, error: { code, message } } on failure, cached
+ * briefly with "shopifyError") instead of throwing: an Error thrown out of a 'use cache' scope loses
+ * its `.code`, and its message is hidden in production.
+ *
+ * Search facts (verified, see research/orders.md):
+ *  - Default views are Shopify's own saved searches (Unfulfilled = `status:open fulfillment_status:unshipped,partial` …)
+ *  - comma = OR inside one field; space = AND; `NOT`/`-` negate; quote any value with spaces or a time
+ *  - date bounds are sent as quoted ISO timestamps with the shop's UTC offset (`created_at:>='…+07:00'`)
+ *  - an unknown field drops only that term, an invalid value returns 0 rows → everything is whitelisted here
+ */
+
+/* ------------------------------------------------------------------ filter vocabulary */
+
+export const ORDER_VIEWS = ["all", "unfulfilled", "unpaid", "open", "archived"] as const;
+export type OrderView = (typeof ORDER_VIEWS)[number];
+
+/** Shopify's default order views (live `orderSavedSearches` definitions). */
+export const VIEW_QUERIES: Record<OrderView, string> = {
+  all: "",
+  unfulfilled: "status:open fulfillment_status:unshipped,partial",
+  unpaid: "status:open financial_status:unpaid",
+  open: "status:open",
+  archived: "status:closed",
+};
+
+/** URL value → `financial_status:` value (identical; `unpaid` is what Shopify's own Unpaid view uses). */
+export const PAYMENT_FILTERS = [
+  "paid",
+  "pending",
+  "authorized",
+  "partially_paid",
+  "partially_refunded",
+  "refunded",
+  "voided",
+  "expired",
+  "unpaid",
+] as const;
+
+/** URL value → `fulfillment_status:` value (Unfulfilled/Fulfilled use the admin's unshipped/shipped). */
+export const FULFILLMENT_FILTERS = {
+  unfulfilled: "unshipped",
+  partial: "partial",
+  fulfilled: "shipped",
+  scheduled: "scheduled",
+  on_hold: "on_hold",
+  request_declined: "request_declined",
+} as const;
+
+/** URL value → `status:` value (Archived = closed). */
+export const STATUS_FILTERS = { open: "open", archived: "closed", canceled: "cancelled" } as const;
+
+/** URL value → `delivery_method:` value (DeliveryMethod.methodType). */
+export const DELIVERY_FILTERS = {
+  shipping: "shipping",
+  local: "local",
+  pickup: "pick-up",
+  pickup_point: "pickup-point",
+  retail: "retail",
+  none: "none",
+} as const;
+
+export const RETURN_FILTERS = [
+  "return_requested",
+  "in_progress",
+  "inspection_complete",
+  "returned",
+  "return_failed",
+  "no_return",
+] as const;
+
+/** `source_name:` values documented by Shopify (web, pos, shopify_draft_order). */
+export const CHANNEL_FILTERS = ["web", "pos", "shopify_draft_order"] as const;
+
+export const RISK_FILTERS = ["high", "medium", "low", "none", "pending"] as const;
+
+export const SORT_FIELDS = {
+  created_at: "CREATED_AT",
+  number: "ORDER_NUMBER",
+  updated_at: "UPDATED_AT",
+  customer: "CUSTOMER_NAME",
+  total: "CURRENT_TOTAL_PRICE",
+  items: "TOTAL_ITEMS_QUANTITY",
+  payment: "FINANCIAL_STATUS",
+  fulfillment: "FULFILLMENT_STATUS",
+  destination: "DESTINATION",
+} as const;
+export type SortField = keyof typeof SORT_FIELDS;
+export type SortDir = "asc" | "desc";
+export type OrderSortKey = (typeof SORT_FIELDS)[SortField];
+
+/** Natural first direction when a sort field is picked (dates/amounts newest/highest first). */
+export const SORT_DEFAULT_DIR: Record<SortField, SortDir> = {
+  created_at: "desc",
+  number: "desc",
+  updated_at: "desc",
+  customer: "asc",
+  total: "desc",
+  items: "desc",
+  payment: "asc",
+  fulfillment: "asc",
+  destination: "asc",
+};
+
+/** Every URL key the orders list understands (used by "Clear all" and the detail page's back link). */
+export const ORDER_FILTER_PARAMS = [
+  "q",
+  "payment",
+  "fulfillment",
+  "status",
+  "delivery",
+  "return",
+  "channel",
+  "risk",
+  "tag",
+  "range",
+  "from",
+  "to",
+] as const;
+export const ORDER_LIST_PARAMS = [...ORDER_FILTER_PARAMS, "view", "sort", "dir", "after", "before"] as const;
+
+export type OrderFilters = {
+  view: OrderView;
+  q: string;
+  payment: string[];
+  fulfillment: string[];
+  status: string[];
+  delivery: string[];
+  returns: string[];
+  channel: string[];
+  risk: string[];
+  tags: string[];
+  /** Raw (validated) date params, or null for "All time". Resolve with resolveRange in the shop timezone. */
+  range: RangeParams | null;
+  sort: SortField;
+  dir: SortDir;
+  after: string | null;
+  before: string | null;
+};
+
+type SearchParams = Record<string, string | string[] | undefined>;
+
+const MAX_Q = 200;
+const MAX_TAGS = 10;
+const MAX_TAG_LEN = 80;
+const CURSOR_RE = /^[A-Za-z0-9+/=_-]{1,1024}$/;
+
+function all(v: string | string[] | undefined): string[] {
+  return v == null ? [] : Array.isArray(v) ? v : [v];
+}
+function first(v: string | string[] | undefined): string | undefined {
+  return Array.isArray(v) ? v[0] : v;
+}
+/** Keep only whitelisted values, de-duplicated, in whitelist order (stable cache keys). */
+function pick(v: string | string[] | undefined, allowed: readonly string[]): string[] {
+  const set = new Set(all(v));
+  return allowed.filter((a) => set.has(a));
+}
+
+/** Whitelist + normalize the orders list URL (bounded cache keys, no raw input reaches Shopify unescaped). */
+export function parseOrderFilters(sp: SearchParams): OrderFilters {
+  const view = first(sp.view);
+  const sort = first(sp.sort);
+  const sortField: SortField = sort && sort in SORT_FIELDS ? (sort as SortField) : "created_at";
+  const dirRaw = first(sp.dir);
+  const dir: SortDir = dirRaw === "asc" || dirRaw === "desc" ? dirRaw : SORT_DEFAULT_DIR[sortField];
+
+  const range = first(sp.range);
+  const from = first(sp.from);
+  const to = first(sp.to);
+  let rangeParams: RangeParams | null = null;
+  if (range === "custom" && isValidYmd(from) && isValidYmd(to)) rangeParams = { range, from, to };
+  else if (range && (RANGE_PRESETS as readonly string[]).includes(range)) rangeParams = { range };
+
+  const tags = [
+    ...new Set(
+      all(sp.tag)
+        .map((t) => t.trim().slice(0, MAX_TAG_LEN))
+        .filter(Boolean),
+    ),
+  ].slice(0, MAX_TAGS);
+
+  const after = first(sp.after);
+  const before = first(sp.before);
+
+  return {
+    view: view && (ORDER_VIEWS as readonly string[]).includes(view) ? (view as OrderView) : "all",
+    q: (first(sp.q) ?? "").trim().replace(/\s+/g, " ").slice(0, MAX_Q),
+    payment: pick(sp.payment, PAYMENT_FILTERS),
+    fulfillment: pick(sp.fulfillment, Object.keys(FULFILLMENT_FILTERS)),
+    status: pick(sp.status, Object.keys(STATUS_FILTERS)),
+    delivery: pick(sp.delivery, Object.keys(DELIVERY_FILTERS)),
+    returns: pick(sp.return, RETURN_FILTERS),
+    channel: pick(sp.channel, CHANNEL_FILTERS),
+    risk: pick(sp.risk, RISK_FILTERS),
+    tags,
+    range: rangeParams,
+    sort: sortField,
+    dir,
+    // `after` wins when both are present; cursors are opaque base64-ish strings.
+    after: after && CURSOR_RE.test(after) ? after : null,
+    before: !(after && CURSOR_RE.test(after)) && before && CURSOR_RE.test(before) ? before : null,
+  };
+}
+
+/** True when any filter narrows the list (used for the empty state + "Clear all"). */
+export function hasActiveFilters(f: OrderFilters): boolean {
+  return Boolean(
+    f.q ||
+      f.payment.length ||
+      f.fulfillment.length ||
+      f.status.length ||
+      f.delivery.length ||
+      f.returns.length ||
+      f.channel.length ||
+      f.risk.length ||
+      f.tags.length ||
+      f.range,
+  );
+}
+
+/* ------------------------------------------------------------------ search string (pure) */
+
+/** Quote a value for Shopify search syntax: wraps in double quotes and escapes `\` and `"`. */
+export function quoteSearchValue(value: string): string {
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+const CONNECTIVES = new Set(["AND", "OR", "NOT"]);
+/** Characters that never need quoting in a bare search token. */
+const SAFE_TOKEN = /^[\p{L}\p{N}@._+#-]+$/u;
+
+/** A search value that is safe bare (`vip`, `#1001`, `a@b.com`) stays bare; anything else is quoted. */
+export function searchValue(value: string): string {
+  if (SAFE_TOKEN.test(value) && !value.startsWith("-") && !CONNECTIVES.has(value)) return value;
+  return quoteSearchValue(value);
+}
+
+/**
+ * Order search fields a power user may type in the search box (`email:a@b.com`, `sku:ABC`, `-tag:x`),
+ * like the admin search bar. Anything else is treated as plain free text.
+ */
+const PASSTHROUGH_FIELDS = new Set([
+  "name",
+  "email",
+  "sku",
+  "tag",
+  "tag_not",
+  "gateway",
+  "discount_code",
+  "customer_id",
+  "payment_id",
+  "po_number",
+  "confirmation_number",
+  "credit_card_last4",
+  "source_name",
+  "channel",
+  "financial_status",
+  "fulfillment_status",
+  "status",
+  "return_status",
+  "risk_level",
+  "delivery_method",
+  "chargeback_status",
+  "test",
+  "id",
+  "created_at",
+  "processed_at",
+  "updated_at",
+  "current_total_price",
+  "subtotal_line_items_quantity",
+]);
+const RANGE_FIELDS = new Set(["id", "created_at", "processed_at", "updated_at", "current_total_price", "subtotal_line_items_quantity"]);
+
+type Token = { prefix: string | null; value: string; quoted: boolean };
+
+/** Split on whitespace, keeping `"double quoted phrases"` (optionally after `field:`) together. */
+function tokenize(q: string): Token[] {
+  const out: Token[] = [];
+  const re = /(-?[a-z_]+:(?:<=|>=|<|>)?)?"([^"]*)"|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(q)) && out.length < 20) {
+    if (m[2] != null) {
+      if (m[2].trim()) out.push({ prefix: m[1] ?? null, value: m[2].trim(), quoted: true });
+    } else out.push({ prefix: null, value: m[3], quoted: false });
+  }
+  return out;
+}
+
+/** Free text from the search box → escaped Shopify terms (AND-ed, like the admin search bar). */
+export function freeTextTerms(q: string): string[] {
+  const terms: string[] = [];
+  for (const token of tokenize(q)) {
+    const raw = token.prefix ? `${token.prefix}${token.value}` : token.value;
+    const field = /^(-?)([a-z_]+):(<=|>=|<|>)?(.+)$/.exec(token.prefix ? raw : token.quoted ? "" : raw);
+    if (field && PASSTHROUGH_FIELDS.has(field[2])) {
+      const [, neg, name, cmp, value] = field;
+      const comparator = cmp && RANGE_FIELDS.has(name) ? cmp : "";
+      // multi-word values and values with a time must be quoted (unquoted timestamps give wrong results)
+      const v = token.quoted || value.includes(":") ? quoteSearchValue(value) : searchValue(value);
+      terms.push(`${neg ? "-" : ""}${name}:${comparator}${v}`);
+      continue;
+    }
+    if (token.quoted) {
+      terms.push(quoteSearchValue(raw));
+      continue;
+    }
+    // drop punctuation-only tokens ("-", "&") — they can't match anything useful
+    if (!/[\p{L}\p{N}]/u.test(raw)) continue;
+    terms.push(searchValue(raw));
+  }
+  return terms;
+}
+
+export type SearchDateBounds = { searchFrom: string; searchToExclusive: string };
+
+/**
+ * Normalized filters → Shopify `query` string. Pure and deterministic (same filters → same string).
+ * `dates` are the shop-timezone day bounds from resolveRange (ISO with offset), or null for all time.
+ */
+export function buildOrdersSearchQuery(f: Omit<OrderFilters, "sort" | "dir" | "after" | "before" | "range">, dates: SearchDateBounds | null): string {
+  const terms: string[] = [];
+  if (VIEW_QUERIES[f.view]) terms.push(VIEW_QUERIES[f.view]);
+  if (f.status.length) terms.push(`status:${f.status.map((s) => STATUS_FILTERS[s as keyof typeof STATUS_FILTERS]).join(",")}`);
+  if (f.payment.length) terms.push(`financial_status:${f.payment.join(",")}`);
+  if (f.fulfillment.length)
+    terms.push(`fulfillment_status:${f.fulfillment.map((s) => FULFILLMENT_FILTERS[s as keyof typeof FULFILLMENT_FILTERS]).join(",")}`);
+  if (f.returns.length) terms.push(`return_status:${f.returns.join(",")}`);
+  if (f.delivery.length)
+    terms.push(`delivery_method:${f.delivery.map((s) => DELIVERY_FILTERS[s as keyof typeof DELIVERY_FILTERS]).join(",")}`);
+  if (f.channel.length) terms.push(`source_name:${f.channel.join(",")}`);
+  if (f.risk.length) terms.push(`risk_level:${f.risk.join(",")}`);
+  for (const tag of f.tags) terms.push(`tag:${quoteSearchValue(tag)}`);
+  if (dates) terms.push(`created_at:>='${dates.searchFrom}' created_at:<'${dates.searchToExclusive}'`);
+  if (f.q) terms.push(...freeTextTerms(f.q));
+  return terms.join(" ");
+}
+
+/* ------------------------------------------------------------------ types returned to components */
+
+export type Money = { amount: string; currencyCode: string };
+
+export type OrderRow = {
+  /** Numeric order id (legacyResourceId) used in detail URLs. */
+  id: string;
+  name: string;
+  createdAt: string;
+  cancelledAt: string | null;
+  test: boolean;
+  financialStatus: string | null;
+  fulfillmentStatus: string;
+  returnStatus: string;
+  total: Money;
+  itemCount: number;
+  tags: string[];
+  channel: string | null;
+  sourceName: string | null;
+  customer: string | null;
+  deliveryMethod: string | null;
+  deliveryStatus: string | null;
+};
+
+export type PageInfo = { hasNextPage: boolean; hasPreviousPage: boolean; startCursor: string | null; endCursor: string | null };
+
+export type OrdersPage = {
+  orders: OrderRow[];
+  pageInfo: PageInfo;
+  /** Customer fields were redacted (protected customer data) or denied (missing read_customers). */
+  customerRedacted: boolean;
+};
+
+export type OrderCount = { count: number; precision: "EXACT" | "AT_LEAST" };
+
+/* ------------------------------------------------------------------ list */
+
+const PAGE_SIZE = 50;
+
+const ORDERS_LIST_QUERY = /* GraphQL */ `
+  query OrdersList(
+    $first: Int
+    $after: String
+    $last: Int
+    $before: String
+    $query: String
+    $sortKey: OrderSortKeys!
+    $reverse: Boolean!
+    $withCustomer: Boolean!
+  ) {
+    orders(first: $first, after: $after, last: $last, before: $before, query: $query, sortKey: $sortKey, reverse: $reverse) {
+      pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+      nodes {
+        legacyResourceId
+        name
+        createdAt
+        cancelledAt
+        test
+        displayFinancialStatus
+        displayFulfillmentStatus
+        returnStatus
+        currentTotalPriceSet { shopMoney { amount currencyCode } }
+        currentSubtotalLineItemsQuantity
+        tags
+        sourceName
+        attribution { displayName }
+        customer @include(if: $withCustomer) { displayName }
+        shippingLine { title }
+        fulfillments(first: 3) { displayStatus }
+      }
+    }
+  }
+`;
+
+type RawListNode = {
+  legacyResourceId: string | number;
+  name: string;
+  createdAt: string;
+  cancelledAt: string | null;
+  test: boolean;
+  displayFinancialStatus: string | null;
+  displayFulfillmentStatus: string;
+  returnStatus: string;
+  currentTotalPriceSet: { shopMoney: Money };
+  currentSubtotalLineItemsQuantity: number;
+  tags: string[];
+  sourceName: string | null;
+  attribution: { displayName: string } | null;
+  customer?: { displayName: string } | null;
+  shippingLine: { title: string } | null;
+  fulfillments: { displayStatus: string | null }[];
+};
+type RawList = { orders: { pageInfo: PageInfo; nodes: RawListNode[] } };
+
+function isCustomerError(errors: GraphqlError[]): boolean {
+  return errors.some((e) => e.path?.includes("customer") || /not approved|customer/i.test(e.message));
+}
+
+/** Latest meaningful delivery status of an order's fulfillments (ignores canceled ones). */
+function latestDeliveryStatus(fulfillments: { displayStatus: string | null }[]): string | null {
+  for (let i = fulfillments.length - 1; i >= 0; i--) {
+    const s = fulfillments[i].displayStatus;
+    if (s && s !== "CANCELED") return s;
+  }
+  return fulfillments.find((f) => f.displayStatus)?.displayStatus ?? null;
+}
+
+export type ListOrdersArgs = {
+  query: string;
+  sort: SortField;
+  dir: SortDir;
+  after: string | null;
+  before: string | null;
+  withCustomer: boolean;
+};
+
+/**
+ * One page (50) of orders for the index table. Cached briefly; Refresh button expires `store:<id>`.
+ * Only fields the table renders are requested (real store: requested cost 37, ≈0.5 s per page).
+ */
+export async function listOrders(storeId: string, args: ListOrdersArgs): Promise<DataResult<OrdersPage>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`);
+  let result: DataResult<OrdersPage>;
+  try {
+    const paging = args.before ? { last: PAGE_SIZE, before: args.before } : { first: PAGE_SIZE, after: args.after };
+    const { data, errors } = await adminGraphql<RawList>(storeId, ORDERS_LIST_QUERY, {
+      ...paging,
+      query: args.query || null,
+      sortKey: SORT_FIELDS[args.sort],
+      reverse: args.dir === "desc",
+      withCustomer: args.withCustomer,
+    });
+    result = {
+      ok: true,
+      data: {
+        orders: data.orders.nodes.map((n) => ({
+          id: String(n.legacyResourceId),
+          name: n.name,
+          createdAt: n.createdAt,
+          cancelledAt: n.cancelledAt,
+          test: n.test,
+          financialStatus: n.displayFinancialStatus,
+          fulfillmentStatus: n.displayFulfillmentStatus,
+          returnStatus: n.returnStatus,
+          total: { amount: n.currentTotalPriceSet.shopMoney.amount, currencyCode: n.currentTotalPriceSet.shopMoney.currencyCode },
+          itemCount: n.currentSubtotalLineItemsQuantity,
+          tags: n.tags,
+          channel: n.attribution?.displayName ?? null,
+          sourceName: n.sourceName,
+          customer: n.customer?.displayName ?? null,
+          deliveryMethod: n.shippingLine?.title ?? null,
+          deliveryStatus: latestDeliveryStatus(n.fulfillments ?? []),
+        })),
+        pageInfo: data.orders.pageInfo,
+        customerRedacted: args.withCustomer && isCustomerError(errors),
+      },
+    };
+  } catch (e) {
+    result = { ok: false, error: toDataError(e) };
+  }
+  return settle(result, "shopifyLive");
+}
+
+/* ------------------------------------------------------------------ count */
+
+const ORDERS_COUNT_QUERY = /* GraphQL */ `
+  query OrdersCount($query: String) {
+    ordersCount(query: $query, limit: 10000) { count precision }
+  }
+`;
+
+/**
+ * Number of orders matching the search (capped at 10,000 → precision AT_LEAST).
+ * Real store: `ordersCount(query: null, limit: 10000)` → 4,087 EXACT in ≈0.4 s (cost 10).
+ */
+export async function countOrders(storeId: string, query: string): Promise<DataResult<OrderCount>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`);
+  let result: DataResult<OrderCount>;
+  try {
+    const { data, errors } = await adminGraphql<{ ordersCount: OrderCount | null }>(storeId, ORDERS_COUNT_QUERY, { query: query || null });
+    const c = data.ordersCount;
+    result = c
+      ? { ok: true, data: { count: c.count, precision: c.precision } }
+      : { ok: false, error: { code: "graphql_error", message: errors[0]?.message ?? "ordersCount returned no data" } };
+  } catch (e) {
+    result = { ok: false, error: toDataError(e) };
+  }
+  return settle(result, "shopifyLive");
+}
+
+/* ------------------------------------------------------------------ detail */
+
+const ORDER_DETAIL_QUERY = /* GraphQL */ `
+  query OrderDetail($id: ID!, $withCustomer: Boolean!) {
+    order(id: $id) {
+      id
+      legacyResourceId
+      name
+      createdAt
+      processedAt
+      cancelledAt
+      cancelReason
+      closed
+      closedAt
+      test
+      note
+      tags
+      email
+      phone
+      presentmentCurrencyCode
+      taxesIncluded
+      displayFinancialStatus
+      displayFulfillmentStatus
+      returnStatus
+      sourceName
+      app { name }
+      attribution { displayName }
+      customer @include(if: $withCustomer) {
+        id
+        displayName
+        numberOfOrders
+        defaultEmailAddress { emailAddress }
+        defaultPhoneNumber { phoneNumber }
+      }
+      shippingAddress { name company address1 address2 city province zip country phone }
+      billingAddress { name company address1 address2 city province zip country phone }
+      customAttributes { key value }
+      paymentGatewayNames
+      discountCodes
+      shippingLine { title }
+      currentSubtotalLineItemsQuantity
+      currentSubtotalPriceSet { shopMoney { amount currencyCode } }
+      currentTotalDiscountsSet { shopMoney { amount currencyCode } }
+      currentShippingPriceSet { shopMoney { amount currencyCode } }
+      currentTotalTaxSet { shopMoney { amount currencyCode } }
+      currentTotalDutiesSet { shopMoney { amount currencyCode } }
+      currentTotalAdditionalFeesSet { shopMoney { amount currencyCode } }
+      currentTotalPriceSet { shopMoney { amount currencyCode } presentmentMoney { amount currencyCode } }
+      totalReceivedSet { shopMoney { amount currencyCode } }
+      totalRefundedSet { shopMoney { amount currencyCode } }
+      netPaymentSet { shopMoney { amount currencyCode } }
+      totalOutstandingSet { shopMoney { amount currencyCode } }
+      lineItems(first: 50) {
+        pageInfo { hasNextPage }
+        nodes {
+          id
+          name
+          title
+          variantTitle
+          sku
+          quantity
+          currentQuantity
+          image { url(transform: { maxWidth: 80, maxHeight: 80 }) altText }
+          originalUnitPriceSet { shopMoney { amount currencyCode } }
+          discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount currencyCode } }
+          discountedTotalSet { shopMoney { amount currencyCode } }
+        }
+      }
+      transactions(first: 25) {
+        id
+        kind
+        status
+        gateway
+        formattedGateway
+        test
+        processedAt
+        createdAt
+        errorCode
+        amountSet { shopMoney { amount currencyCode } presentmentMoney { amount currencyCode } }
+        paymentDetails {
+          __typename
+          ... on CardPaymentDetails { company number paymentMethodName wallet }
+          ... on PaypalWalletPaymentDetails { paymentMethodName }
+        }
+      }
+      fulfillments(first: 10) {
+        id
+        name
+        status
+        displayStatus
+        createdAt
+        deliveredAt
+        estimatedDeliveryAt
+        totalQuantity
+        trackingInfo(first: 5) { company number url }
+      }
+      risk { recommendation assessments { riskLevel provider { title } } }
+    }
+  }
+`;
+
+type Bag = { shopMoney: Money } | null;
+type PresentmentBag = { shopMoney: Money; presentmentMoney: Money };
+
+export type Address = {
+  name: string | null;
+  company: string | null;
+  address1: string | null;
+  address2: string | null;
+  city: string | null;
+  province: string | null;
+  zip: string | null;
+  country: string | null;
+  phone: string | null;
+};
+
+export type OrderLineItem = {
+  id: string;
+  name: string;
+  title: string;
+  variantTitle: string | null;
+  sku: string | null;
+  quantity: number;
+  currentQuantity: number;
+  image: { url: string; altText: string | null } | null;
+  originalUnitPrice: Money;
+  discountedUnitPrice: Money;
+  total: Money;
+};
+
+export type OrderTransaction = {
+  id: string;
+  kind: string;
+  status: string;
+  gateway: string | null;
+  formattedGateway: string | null;
+  test: boolean;
+  processedAt: string | null;
+  createdAt: string;
+  errorCode: string | null;
+  amount: Money;
+  presentmentAmount: Money;
+  paymentDetails:
+    | { __typename: "CardPaymentDetails"; company: string | null; number: string | null; paymentMethodName: string | null; wallet: string | null }
+    | { __typename: "PaypalWalletPaymentDetails"; paymentMethodName: string | null }
+    | { __typename: string }
+    | null;
+};
+
+export type OrderFulfillment = {
+  id: string;
+  name: string;
+  status: string;
+  displayStatus: string | null;
+  createdAt: string;
+  deliveredAt: string | null;
+  estimatedDeliveryAt: string | null;
+  totalQuantity: number;
+  trackingInfo: { company: string | null; number: string | null; url: string | null }[];
+};
+
+export type OrderDetail = {
+  id: string;
+  name: string;
+  createdAt: string;
+  processedAt: string;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  closed: boolean;
+  closedAt: string | null;
+  test: boolean;
+  note: string | null;
+  tags: string[];
+  email: string | null;
+  phone: string | null;
+  presentmentCurrencyCode: string;
+  taxesIncluded: boolean;
+  financialStatus: string | null;
+  fulfillmentStatus: string;
+  returnStatus: string;
+  sourceName: string | null;
+  appName: string | null;
+  channel: string | null;
+  customer: {
+    id: string;
+    displayName: string;
+    numberOfOrders: number;
+    email: string | null;
+    phone: string | null;
+  } | null;
+  shippingAddress: Address | null;
+  billingAddress: Address | null;
+  customAttributes: { key: string; value: string | null }[];
+  paymentGatewayNames: string[];
+  discountCodes: string[];
+  shippingTitle: string | null;
+  itemCount: number;
+  subtotal: Money | null;
+  discounts: Money | null;
+  shipping: Money | null;
+  tax: Money | null;
+  duties: Money | null;
+  fees: Money | null;
+  total: Money;
+  presentmentTotal: Money;
+  received: Money | null;
+  refunded: Money | null;
+  netPayment: Money | null;
+  outstanding: Money | null;
+  lineItems: OrderLineItem[];
+  moreLineItems: boolean;
+  transactions: OrderTransaction[];
+  fulfillments: OrderFulfillment[];
+  risk: { recommendation: string | null; assessments: { riskLevel: string; provider: string | null }[] };
+  /** Some protected customer fields came back null with an error (PCD) or the scope is missing. */
+  customerRedacted: boolean;
+};
+
+type RawDetail = {
+  order:
+    | (Omit<
+        OrderDetail,
+        | "id"
+        | "financialStatus"
+        | "fulfillmentStatus"
+        | "appName"
+        | "channel"
+        | "customer"
+        | "shippingTitle"
+        | "itemCount"
+        | "subtotal"
+        | "discounts"
+        | "shipping"
+        | "tax"
+        | "duties"
+        | "fees"
+        | "total"
+        | "presentmentTotal"
+        | "received"
+        | "refunded"
+        | "netPayment"
+        | "outstanding"
+        | "lineItems"
+        | "moreLineItems"
+        | "transactions"
+        | "risk"
+        | "customerRedacted"
+      > & {
+        id: string;
+        legacyResourceId: string | number;
+        displayFinancialStatus: string | null;
+        displayFulfillmentStatus: string;
+        app: { name: string | null } | null;
+        attribution: { displayName: string } | null;
+        customer?: {
+          id: string;
+          displayName: string;
+          numberOfOrders: string | number;
+          defaultEmailAddress: { emailAddress: string | null } | null;
+          defaultPhoneNumber: { phoneNumber: string | null } | null;
+        } | null;
+        shippingLine: { title: string } | null;
+        currentSubtotalLineItemsQuantity: number;
+        currentSubtotalPriceSet: Bag;
+        currentTotalDiscountsSet: Bag;
+        currentShippingPriceSet: Bag;
+        currentTotalTaxSet: Bag;
+        currentTotalDutiesSet: Bag;
+        currentTotalAdditionalFeesSet: Bag;
+        currentTotalPriceSet: PresentmentBag;
+        totalReceivedSet: Bag;
+        totalRefundedSet: Bag;
+        netPaymentSet: Bag;
+        totalOutstandingSet: Bag;
+        lineItems: {
+          pageInfo: { hasNextPage: boolean };
+          nodes: (Omit<OrderLineItem, "originalUnitPrice" | "discountedUnitPrice" | "total"> & {
+            originalUnitPriceSet: { shopMoney: Money };
+            discountedUnitPriceAfterAllDiscountsSet: { shopMoney: Money };
+            discountedTotalSet: { shopMoney: Money };
+          })[];
+        };
+        transactions: (Omit<OrderTransaction, "amount" | "presentmentAmount"> & { amountSet: PresentmentBag })[];
+        risk: { recommendation: string | null; assessments: { riskLevel: string; provider: { title: string } | null }[] } | null;
+      })
+    | null;
+};
+
+const money = (b: Bag | undefined): Money | null => (b?.shopMoney ? { amount: b.shopMoney.amount, currencyCode: b.shopMoney.currencyCode } : null);
+
+/** `error.code` of getOrder when Shopify doesn't know the order (or it is outside the 60-day window). */
+export const ORDER_NOT_FOUND = "not_found";
+
+/**
+ * One order by numeric id. A missing order is `{ ok: false, error: { code: "not_found" } }` —
+ * the page turns that into notFound().
+ */
+export async function getOrder(storeId: string, id: string, withCustomer: boolean): Promise<DataResult<OrderDetail>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`, `order:${storeId}:${id}`);
+  let result: DataResult<OrderDetail>;
+  try {
+    result = await loadOrder(storeId, id, withCustomer);
+  } catch (e) {
+    result = { ok: false, error: toDataError(e) };
+  }
+  return settle(result, "shopifyLive");
+}
+
+async function loadOrder(storeId: string, id: string, withCustomer: boolean): Promise<DataResult<OrderDetail>> {
+  const missing = { ok: false, error: { code: ORDER_NOT_FOUND, message: `Order ${id} was not found.` } } as const;
+  if (!/^\d{1,20}$/.test(id)) return missing;
+
+  const { data, errors } = await adminGraphql<RawDetail>(storeId, ORDER_DETAIL_QUERY, { id: orderGid(id), withCustomer });
+  const o = data.order;
+  if (!o) return missing;
+
+  return { ok: true, data: toOrderDetail(o, errors, withCustomer) };
+}
+
+function toOrderDetail(o: NonNullable<RawDetail["order"]>, errors: GraphqlError[], withCustomer: boolean): OrderDetail {
+  return {
+    id: String(o.legacyResourceId ?? gidToId(o.id)),
+    name: o.name,
+    createdAt: o.createdAt,
+    processedAt: o.processedAt,
+    cancelledAt: o.cancelledAt,
+    cancelReason: o.cancelReason,
+    closed: o.closed,
+    closedAt: o.closedAt,
+    test: o.test,
+    note: o.note,
+    tags: o.tags,
+    email: o.email,
+    phone: o.phone,
+    presentmentCurrencyCode: o.presentmentCurrencyCode,
+    taxesIncluded: o.taxesIncluded,
+    financialStatus: o.displayFinancialStatus,
+    fulfillmentStatus: o.displayFulfillmentStatus,
+    returnStatus: o.returnStatus,
+    sourceName: o.sourceName,
+    appName: o.app?.name ?? null,
+    channel: o.attribution?.displayName ?? null,
+    customer: o.customer
+      ? {
+          id: gidToId(o.customer.id),
+          displayName: o.customer.displayName,
+          numberOfOrders: Number(o.customer.numberOfOrders) || 0,
+          email: o.customer.defaultEmailAddress?.emailAddress ?? null,
+          phone: o.customer.defaultPhoneNumber?.phoneNumber ?? null,
+        }
+      : null,
+    shippingAddress: o.shippingAddress,
+    billingAddress: o.billingAddress,
+    customAttributes: o.customAttributes ?? [],
+    paymentGatewayNames: o.paymentGatewayNames ?? [],
+    discountCodes: o.discountCodes ?? [],
+    shippingTitle: o.shippingLine?.title ?? null,
+    itemCount: o.currentSubtotalLineItemsQuantity,
+    subtotal: money(o.currentSubtotalPriceSet),
+    discounts: money(o.currentTotalDiscountsSet),
+    shipping: money(o.currentShippingPriceSet),
+    tax: money(o.currentTotalTaxSet),
+    duties: money(o.currentTotalDutiesSet),
+    fees: money(o.currentTotalAdditionalFeesSet),
+    total: o.currentTotalPriceSet.shopMoney,
+    presentmentTotal: o.currentTotalPriceSet.presentmentMoney,
+    received: money(o.totalReceivedSet),
+    refunded: money(o.totalRefundedSet),
+    netPayment: money(o.netPaymentSet),
+    outstanding: money(o.totalOutstandingSet),
+    lineItems: o.lineItems.nodes.map((li) => ({
+      id: li.id,
+      name: li.name,
+      title: li.title,
+      variantTitle: li.variantTitle,
+      sku: li.sku,
+      quantity: li.quantity,
+      currentQuantity: li.currentQuantity,
+      image: li.image ? { url: li.image.url, altText: li.image.altText } : null,
+      originalUnitPrice: li.originalUnitPriceSet.shopMoney,
+      discountedUnitPrice: li.discountedUnitPriceAfterAllDiscountsSet.shopMoney,
+      total: li.discountedTotalSet.shopMoney,
+    })),
+    moreLineItems: o.lineItems.pageInfo.hasNextPage,
+    transactions: o.transactions.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      status: t.status,
+      gateway: t.gateway,
+      formattedGateway: t.formattedGateway,
+      test: t.test,
+      processedAt: t.processedAt,
+      createdAt: t.createdAt,
+      errorCode: t.errorCode,
+      amount: t.amountSet.shopMoney,
+      presentmentAmount: t.amountSet.presentmentMoney,
+      paymentDetails: t.paymentDetails,
+    })),
+    fulfillments: o.fulfillments,
+    risk: {
+      recommendation: o.risk?.recommendation ?? null,
+      assessments: (o.risk?.assessments ?? []).map((a) => ({ riskLevel: a.riskLevel, provider: a.provider?.title ?? null })),
+    },
+    customerRedacted: withCustomer ? isCustomerError(errors) : false,
+  };
+}
+
+/* ------------------------------------------------------------------ metrics bar (ShopifyQL) */
+
+/**
+ * `abs`: ShopifyQL reports `reversed_quantity` as a NEGATIVE number (real store: -1 for one returned
+ * item) — the strip shows the number of returned items, like the Shopify admin.
+ */
+export const ORDER_METRICS = [
+  { key: "orders", column: "orders", invert: false, abs: false },
+  { key: "items", column: "quantity_ordered", invert: false, abs: false },
+  { key: "returns", column: "reversed_quantity", invert: true, abs: true },
+  { key: "fulfilled", column: "orders_fulfilled", invert: false, abs: false },
+  { key: "delivered", column: "orders_delivered", invert: false, abs: false },
+] as const;
+export type OrderMetricKey = (typeof ORDER_METRICS)[number]["key"];
+
+export type OrderMetric = {
+  key: OrderMetricKey;
+  value: number;
+  /** Same metric in the comparison period (null when ShopifyQL returned no comparison). */
+  previous: number | null;
+  /** Relative change vs `previous` as a fraction (null when undefined, e.g. previous = 0). */
+  change: number | null;
+  /** One point per bucket (hours for a single day, days/weeks/months otherwise). */
+  series: number[];
+  previousSeries: number[];
+};
+
+export type OrderMetrics = {
+  metrics: OrderMetric[];
+  granularity: "hour" | "day" | "week" | "month";
+};
+
+/**
+ * Shopify-style metrics strip (Orders · Items ordered · Returns · Orders fulfilled · Orders delivered)
+ * for one shop-local date span, compared to the previous period. One ShopifyQL call.
+ *
+ * Verified on the real store (2026-11-13): `SINCE today UNTIL now … COMPARE TO previous_period` returns
+ * hourly rows up to the current hour with `comparison_<m>__previous_period` = yesterday up to the same
+ * time, and `<m>__totals` / `comparison_<m>__previous_period__totals`. A delta is only undefined when the
+ * comparison value is 0 (the UI then shows "from 0" instead of a percentage).
+ *
+ * Multi-day spans that end today ("SINCE <from> UNTIL <today>", whole days) — verified live 2026-11-13:
+ * the `comparison_*__totals` columns hold the FULL previous days (month to date on the 13th at 05:48 →
+ * all of Oct 19–31) while `percent_change_*__totals` is ShopifyQL's documented period-to-date comparison
+ * (same point in the grain). So the delta comes from PERCENT_CHANGE there, and `previous` is derived from
+ * it to match. ("UNTIL now" is no fix: it compares against the exact duration right before the range,
+ * shifted by the hours elapsed today.)
+ */
+export async function getOrderMetrics(storeId: string, from: string, to: string, today: string): Promise<DataResult<OrderMetrics>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`);
+  let result: DataResult<OrderMetrics>;
+  if (!isValidYmd(from) || !isValidYmd(to) || !isValidYmd(today) || from > to) {
+    result = { ok: false, error: { code: "invalid_range", message: `Invalid date range ${from} – ${to}` } };
+    return settle(result, "shopifyLive");
+  }
+  const isToday = from === today && to === today;
+  /** Partial current period measured in whole days: the comparison columns are NOT cut at the same point. */
+  const toDate = to === today && from < today;
+  const granularity = isToday ? "hour" : autoGranularity(diffDays(from, to) + 1);
+  const span = isToday ? "SINCE today UNTIL now" : `SINCE ${from} UNTIL ${to}`;
+  const columns = ORDER_METRICS.map((m) => m.column).join(", ");
+  const query = `FROM sales, fulfillments SHOW ${columns} TIMESERIES ${granularity} WITH TOTALS${toDate ? ", PERCENT_CHANGE" : ""} ${span} COMPARE TO previous_period ORDER BY ${granularity} ASC`;
+
+  const { metrics } = await runShopifyQL(storeId, { metrics: query });
+  if (!metrics.ok) {
+    result = { ok: false, error: { code: metrics.code ?? "graphql_error", message: metrics.error } };
+    return settle(result, "shopifyLive");
+  }
+  const rows = metrics.table.rows;
+  const head = rows[0];
+  const hasCompare = metrics.table.columns.some((c) => c.name.startsWith("comparison_"));
+  const fix = (abs: boolean) => (v: number) => (abs ? Math.abs(v) : v);
+  result = {
+    ok: true,
+    data: {
+      granularity,
+      metrics: ORDER_METRICS.map((m) => {
+        const f = fix(m.abs);
+        const series = rows.map((r) => f(num(r, m.column) ?? 0));
+        const previousSeries = rows.map((r) => f(num(r, `comparison_${m.column}__previous_period`) ?? 0));
+        const total = num(head, `${m.column}__totals`);
+        const prevTotal = num(head, `comparison_${m.column}__previous_period__totals`);
+        const value = total != null ? f(total) : series.reduce((a, b) => a + b, 0);
+        let previous = !rows.length || !hasCompare ? null : prevTotal != null ? f(prevTotal) : previousSeries.reduce((a, b) => a + b, 0);
+        let change = previous == null ? null : percentChange(value, previous);
+        // Period-to-date comparison (see above). Counts only: `abs` metrics are negative in ShopifyQL and the
+        // sign convention of its percent change for negative values is unverified → they keep the full days.
+        const pct = toDate && !m.abs && previous != null ? num(head, `percent_change_${m.column}__previous_period__totals`) : null;
+        if (pct != null && Number.isFinite(pct)) {
+          change = pct / 100;
+          if (value !== 0 && pct > -100) previous = Math.round(value / (1 + change));
+        }
+        return { key: m.key, value, previous, change, series, previousSeries };
+      }),
+    },
+  };
+  return settle(result, "shopifyLive");
+}

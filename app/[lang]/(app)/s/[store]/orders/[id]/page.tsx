@@ -1,0 +1,155 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { Suspense } from "react";
+import { RefreshButton } from "@/components/client/refresh-button";
+import { backToListHref } from "@/components/orders/back-link";
+import { channelLabel, enumLabel, FulfillmentBadge, PaymentBadge, ReturnBadge } from "@/components/orders/status";
+import { DataError, StoreNotReady } from "@/components/store-gate";
+import { storeTitle } from "@/components/stores/metadata";
+import { Badge, Banner, Card, Page, Skeleton, SkeletonCard } from "@/components/ui/primitives";
+import { formatDateTime } from "@/lib/format";
+import { fmt } from "@/lib/i18n/config";
+import { common } from "@/lib/i18n/messages/common";
+import { ordersMessages } from "@/lib/i18n/messages/orders";
+import { getOrder, ORDER_NOT_FOUND } from "@/lib/shopify/orders";
+import { loadStoreContext } from "@/lib/store-context";
+import { CustomerCard, DetailsCard, FulfillmentsCard, ItemsCard, NotesCard, PaymentCard, RiskCard, TagsCard, TransactionsCard } from "./order-cards";
+
+/**
+ * "#1234 · <store>". Same cached getOrder call (same args) as the page — 'use cache' shares the
+ * in-flight request, so the title costs no extra Shopify call.
+ */
+export async function generateMetadata({ params }: PageProps<"/[lang]/s/[store]/orders/[id]">): Promise<Metadata> {
+  const { lang, store, id } = await params;
+  const title = await storeTitle(
+    lang,
+    store,
+    (l) => ordersMessages[l].orderTitle,
+    async (ctx) => {
+      if (!ctx.status.ok || !/^\d{1,20}$/.test(id)) return null;
+      const res = await getOrder(ctx.storeId, id, ctx.status.features.customers);
+      return res.ok ? res.data.name : null;
+    },
+  );
+  return { title };
+}
+
+/**
+ * Order detail (like Shopify admin → Orders → #1001).
+ *   /[lang]/s/[store]/orders/<numeric order id>?back=<urlencoded list query>
+ * Unknown / malformed ids → notFound(). `back` restores the list's view, filters and page.
+ */
+export default function OrderPage({ params, searchParams }: PageProps<"/[lang]/s/[store]/orders/[id]">) {
+  return (
+    <Suspense fallback={<OrderDetailSkeleton />}>
+      <OrderView params={params} searchParams={searchParams} />
+    </Suspense>
+  );
+}
+
+async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[store]/orders/[id]">, "params" | "searchParams">) {
+  const { lang: rawLang, store, id } = await params;
+  const sp = await searchParams;
+  const ctx = await loadStoreContext(rawLang, store);
+  const { lang } = ctx;
+  const t = ordersMessages[lang];
+  const c = common[lang];
+  const status = ctx.status;
+  if (!status.ok) return <StoreNotReady ctx={ctx} title={t.title} />;
+  if (!/^\d{1,20}$/.test(id)) notFound();
+
+  const backHref = backToListHref(ctx.base, sp.back);
+  const refresh = <RefreshButton storeId={ctx.storeId} label={c.refresh} pendingLabel={c.refreshing} />;
+
+  const res = await getOrder(ctx.storeId, id, status.features.customers);
+  if (!res.ok) {
+    if (res.error.code === ORDER_NOT_FOUND) notFound();
+    return (
+      <Page title={t.title} backHref={backHref} actions={refresh}>
+        <Card padded={false}>
+          <DataError error={res.error} lang={lang} />
+        </Card>
+      </Page>
+    );
+  }
+  const order = res.data;
+
+  const cardCtx = { t, lang, tz: ctx.timeZone };
+  const channel = channelLabel(t, order.channel, order.sourceName);
+
+  return (
+    <Page
+      title={order.name}
+      backHref={backHref}
+      actions={refresh}
+      subtitle={
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+          <PaymentBadge status={order.financialStatus} t={t} />
+          <FulfillmentBadge status={order.fulfillmentStatus} t={t} />
+          <ReturnBadge status={order.returnStatus} t={t} />
+          {order.cancelledAt ? <Badge tone="critical">{t.canceled}</Badge> : null}
+          {order.closed && !order.cancelledAt ? <Badge>{t.archived}</Badge> : null}
+          {order.test ? <Badge tone="info">{t.test}</Badge> : null}
+          <span className="text-subdued">
+            <time dateTime={order.createdAt}>{formatDateTime(order.createdAt, ctx.timeZone, lang)}</time>
+            {channel ? ` ${fmt(t.fromChannel, { channel })}` : null}
+          </span>
+        </div>
+      }
+    >
+      {order.cancelledAt ? (
+        <Banner tone="warning" title={t.canceledBannerTitle}>
+          {fmt(t.canceledBannerBody, {
+            date: formatDateTime(order.cancelledAt, ctx.timeZone, lang),
+            reason: enumLabel(t, "cancel", order.cancelReason),
+          })}
+        </Banner>
+      ) : null}
+
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <ItemsCard order={order} ctx={cardCtx} />
+          <FulfillmentsCard order={order} ctx={cardCtx} />
+          <PaymentCard order={order} ctx={cardCtx} />
+          <TransactionsCard order={order} ctx={cardCtx} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <NotesCard order={order} ctx={cardCtx} />
+          <CustomerCard order={order} ctx={cardCtx} customersScope={status.features.customers} />
+          <TagsCard order={order} ctx={cardCtx} />
+          <DetailsCard order={order} ctx={cardCtx} />
+          <RiskCard order={order} ctx={cardCtx} />
+          {order.closedAt && !order.cancelledAt ? (
+            <p className="px-1 text-xs text-subdued">{fmt(t.archivedOn, { date: formatDateTime(order.closedAt, ctx.timeZone, lang) })}</p>
+          ) : null}
+        </div>
+      </div>
+    </Page>
+  );
+}
+
+function OrderDetailSkeleton() {
+  return (
+    <div className="mx-auto w-full max-w-[1200px] px-4 py-5 sm:px-6" aria-busy="true">
+      <div className="mb-4 flex items-center gap-3">
+        <Skeleton className="size-7 rounded-lg" />
+        <div className="flex flex-1 flex-col gap-2">
+          <Skeleton className="h-5 w-24" />
+          <Skeleton className="h-3 w-64" />
+        </div>
+      </div>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <div className="flex flex-col gap-4">
+          <SkeletonCard height={160} />
+          <SkeletonCard height={120} />
+          <SkeletonCard height={200} />
+        </div>
+        <div className="flex flex-col gap-4">
+          <SkeletonCard height={60} />
+          <SkeletonCard height={220} />
+          <SkeletonCard height={60} />
+        </div>
+      </div>
+    </div>
+  );
+}
