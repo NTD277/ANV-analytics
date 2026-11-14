@@ -42,12 +42,12 @@ async function TopBarStores({ lang }: { lang: Locale }) {
   // cookie also keeps the list out of the build-time static shell.
   await requireSession(lang);
   const t = common[lang];
-  let stores: { id: string; name: string; domain: string }[] = [];
+  let stores: { id: string; name: string; domain: string; loginEmail: string | null }[] = [];
   try {
-    stores = (await listStores()).map((s) => ({ id: s.id, name: s.label ?? s.id, domain: s.domain }));
+    stores = (await listStores()).map((s) => ({ id: s.id, name: s.label ?? s.id, domain: s.domain, loginEmail: s.loginEmail ?? null }));
   } catch (e) {
     // this layout sits above (app)/error.tsx: never let the switcher take every page down (incl. /connect)
     console.error("[layout] listing stores for the top bar failed", e);
   }
-  return <StoreSwitcher lang={lang} stores={stores} label={t.switchStore} allLabel={t.allStores} />;
+  return <StoreSwitcher lang={lang} stores={stores} label={t.switchStore} allLabel={t.allStores} noEmailLabel={t.noLoginEmail} />;
 }

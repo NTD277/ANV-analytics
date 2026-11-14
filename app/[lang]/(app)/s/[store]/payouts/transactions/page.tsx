@@ -3,20 +3,25 @@ import { storeTitle } from "@/components/stores/metadata";
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { ClearFilters, FilterPill } from "@/components/client/filters";
+import { MonthFilter } from "@/components/client/month-filter";
 import { RefreshButton } from "@/components/client/refresh-button";
 import { PendingArea } from "@/components/client/url-state";
 import { DateRangeControl } from "@/components/date-range-control";
+import { AllStoresSheetDialog } from "@/components/payouts/all-stores-sheet-dialog";
 import { ExportDialog } from "@/components/payouts/export-dialog";
 import { PaymentsDataError, paymentsGate } from "@/components/payouts/gate";
 import { cursors, one, pageHrefs, pickMany, type SP } from "@/components/payouts/params";
+import { SheetExportDialog, type SheetInfo } from "@/components/payouts/sheet-export-dialog";
 import { OrderTxnTable } from "@/components/payouts/txn-table";
 import { TxnViewBar } from "@/components/payouts/txn-view-bar";
-import { exportLabels, FiltersSkeleton, PageSkeleton } from "@/components/payouts/ui";
+import { allStoresLabels, exportLabels, FiltersSkeleton, PageSkeleton, sheetLabels } from "@/components/payouts/ui";
 import { StoreNotReady } from "@/components/store-gate";
 import { CursorPagination, hrefWith } from "@/components/ui/nav";
 import { Button, Card, EmptyState, Page, SkeletonTable } from "@/components/ui/primitives";
-import { rangeParamsFrom, resolveRange, todayInZone } from "@/lib/date-range";
-import { intlLocale } from "@/lib/i18n/config";
+import { formatMonthLabel, monthBounds, monthOfResolved, rangeParamsFrom, recentMonths, resolveRange, todayInZone } from "@/lib/date-range";
+import { sheetSetupFor, spreadsheetUrl, type SheetSetupProblem } from "@/lib/google/sheets";
+import { monthFormat, monthlyAutoEnabled, monthOf, monthTabName } from "@/lib/shopify/transactions-monthly";
+import { fmt, intlLocale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { payoutsMessages } from "@/lib/i18n/messages/payouts";
 import { listOrderTransactions, type DataResult, type PageInfo } from "@/lib/shopify/payouts";
@@ -28,11 +33,16 @@ import {
   type TxnSearch,
 } from "@/lib/shopify/transactions";
 import { loadStoreContext, type StoreContext } from "@/lib/store-context";
+import { getStore } from "@/lib/stores/repository";
 
 /**
  * Payouts → Order transactions (Shopify Payments balance transactions), laid out like Shopify admin.
  * URL: ?type=charge&type=refund … &payout_status=pending … &range=…|from/to &dir=asc &after|before
+ * (the Month filter is range=custom&from=YYYY-MM-01&to=<last day of that month>)
  */
+
+/** How many months the Month filter offers (this month and the ones before it). */
+const MONTHS_SHOWN = 24;
 export async function generateMetadata({ params }: PageProps<"/[lang]/s/[store]/payouts/transactions">): Promise<Metadata> {
   const { lang, store } = await params;
   return { title: await storeTitle(lang, store, (l) => payoutsMessages[l].transactionsTitle) };
@@ -42,7 +52,7 @@ export default function TransactionsPage({ params, searchParams }: PageProps<"/[
   return (
     <Suspense
       fallback={
-        <PageSkeleton actions={2}>
+        <PageSkeleton actions={4}>
           <Card padded={false}>
             <FiltersSkeleton />
             <SkeletonTable rows={12} cols={9} />
@@ -107,6 +117,10 @@ async function TransactionsView({
     payoutId: null,
   };
   const filtersActive = hasActiveSearch(search);
+  // Month filter: the last MONTHS_SHOWN months, plus an older month the URL already selects.
+  const month = monthOfResolved(range);
+  const months = recentMonths(today, MONTHS_SHOWN);
+  if (month && !months.includes(month)) months.push(month);
   // Started here, awaited by the table and by the Export button (it needs the page size / next page).
   const data = listOrderTransactions(ctx.storeId, { search, reverse, ...cursors(sp) }, ctx.timeZone, today);
   const sort = { href: hrefWith(path, sp, { dir: reverse ? "asc" : null, after: null, before: null }), reverse };
@@ -121,12 +135,16 @@ async function TransactionsView({
           {refresh}
           <Suspense
             fallback={
-              <Button variant="primary" disabled>
-                {t.exportButton}
-              </Button>
+              <>
+                <Button disabled>{t.allButton}</Button>
+                <Button disabled>{t.sheetButton}</Button>
+                <Button variant="primary" disabled>
+                  {t.exportButton}
+                </Button>
+              </>
             }
           >
-            <ExportAction ctx={ctx} data={data} today={today} filtersActive={filtersActive} />
+            <ExportAction ctx={ctx} data={data} today={today} filtersActive={filtersActive} month={month} months={months} />
           </Suspense>
         </>
       }
@@ -147,6 +165,12 @@ async function TransactionsView({
             selected={search.payoutStatuses.map((s) => s.toLowerCase())}
             clearLabel={c.clear}
           />
+          <MonthFilter
+            label={t.filterMonth}
+            options={months.map((m) => ({ value: m, label: formatMonthLabel(m, ctx.lang), ...monthBounds(m)! }))}
+            selected={month}
+            clearLabel={c.clear}
+          />
           <DateRangeControl lang={ctx.lang} range={range} today={today} allowAll />
           {filtersActive ? <ClearFilters params={["type", "payout_status", "range", "from", "to"]} label={t.clearFilters} /> : null}
         </TxnViewBar>
@@ -160,28 +184,86 @@ async function TransactionsView({
   );
 }
 
+/** Where "Export to Sheets" writes for this store, as the client may see it (no key material). */
+async function sheetInfo(ctx: StoreContext, today: string): Promise<SheetInfo> {
+  const config = await getStore(ctx.storeId);
+  const shopName = ctx.status.ok ? ctx.status.shop.name : ctx.name;
+  const setup = config ? sheetSetupFor(config, shopName) : null;
+  if (setup?.ok) {
+    return {
+      configured: true,
+      tab: setup.tab,
+      url: spreadsheetUrl(setup.spreadsheetId),
+      account: setup.account.email,
+      missing: [],
+      // Provisional spelling; the dialog's tab list (GET …/sheet) returns the real tab name.
+      autoTab: config && monthlyAutoEnabled(config) ? monthTabName(setup.tab, monthOf(today), monthFormat()) : null,
+    };
+  }
+  const t = payoutsMessages[ctx.lang];
+  const names: Record<SheetSetupProblem, string> = {
+    account_missing: "GOOGLE_SERVICE_ACCOUNT_JSON",
+    account_invalid: fmt(t.sheetInvalid, { name: "GOOGLE_SERVICE_ACCOUNT_JSON" }),
+    sheet_missing: "GOOGLE_SHEET_ID",
+    sheet_invalid: fmt(t.sheetInvalid, { name: "GOOGLE_SHEET_ID" }),
+  };
+  return {
+    configured: false,
+    tab: setup?.tab ?? ctx.name,
+    url: setup?.spreadsheetId ? spreadsheetUrl(setup.spreadsheetId) : null,
+    account: setup?.accountEmail ?? null,
+    missing: (setup?.problems ?? ["account_missing", "sheet_missing"]).map((p) => names[p]),
+    autoTab: null,
+  };
+}
+
 async function ExportAction({
   ctx,
   data,
   today,
   filtersActive,
+  month,
+  months,
 }: {
   ctx: StoreContext;
   data: Promise<TxnsResult>;
   today: string;
   filtersActive: boolean;
+  /** Month filter ("YYYY-MM"): both exports default to that month. */
+  month: string | null;
+  /** The Month filter's options (newest first; includes an older month the URL selects). */
+  months: string[];
 }): Promise<ReactNode> {
-  const res = await data;
+  const [res, sheet] = await Promise.all([data, sheetInfo(ctx, today)]);
+  const scope = {
+    currentCount: res.ok ? res.data.rows.length : 0,
+    hasMore: res.ok && res.data.pageInfo.hasNextPage,
+    filtersActive,
+    today,
+    locale: intlLocale[ctx.lang],
+    month,
+  };
+  const labels = exportLabels(ctx.lang);
   return (
-    <ExportDialog
-      exportUrl={`${ctx.base}/payouts/transactions/export`}
-      currentCount={res.ok ? res.data.rows.length : 0}
-      hasMore={res.ok && res.data.pageInfo.hasNextPage}
-      filtersActive={filtersActive}
-      today={today}
-      locale={intlLocale[ctx.lang]}
-      labels={exportLabels(ctx.lang)}
-    />
+    <>
+      <AllStoresSheetDialog
+        endpoint={`/${ctx.lang}/export-sheets`}
+        defaultMonth={month ?? today.slice(0, 7)}
+        months={months.map((m) => ({ value: m, label: formatMonthLabel(m, ctx.lang) }))}
+        locale={intlLocale[ctx.lang]}
+        account={sheet.account}
+        labels={allStoresLabels(ctx.lang)}
+      />
+      <SheetExportDialog
+        sheetUrl={`${ctx.base}/payouts/transactions/sheet`}
+        storageKey={`sheetTab:${ctx.storeId}`}
+        sheet={sheet}
+        labels={labels}
+        sheetLabels={sheetLabels(ctx.lang)}
+        {...scope}
+      />
+      <ExportDialog exportUrl={`${ctx.base}/payouts/transactions/export`} labels={labels} {...scope} />
+    </>
   );
 }
 

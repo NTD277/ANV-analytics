@@ -1,7 +1,8 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CalendarRange, type CalendarRangeValue } from "@/components/client/calendar-range";
+import { useUrlState } from "@/components/client/url-state";
 import { IconX } from "@/components/ui/icons";
 import { Banner, Button } from "@/components/ui/primitives";
 import { fmt } from "@/lib/i18n/config";
@@ -10,6 +11,7 @@ import { fmt } from "@/lib/i18n/config";
  * "Export" button + Shopify-style "Export items" modal (native <dialog>: focus trap, Esc, backdrop click).
  * Downloads the CSV from the export Route Handler with fetch() so it can show progress (rows received)
  * and errors, then saves it with a temporary object URL.
+ * The scope picker and the modal shell are shared with "Export to Sheets" (sheet-export-dialog.tsx).
  */
 
 export type ExportLabels = Record<
@@ -42,24 +44,12 @@ export type ExportLabels = Record<
   string
 >;
 
-type Scope = "current" | "all" | "search" | "dates";
+export type ExportScope = "current" | "all" | "search" | "dates";
 type Format = "excel" | "plain";
 type Status = { kind: "idle" } | { kind: "running"; rows: number } | { kind: "done"; rows: number } | { kind: "error"; message: string };
 
-/** Filter / sort / cursor params copied from the page URL into the export URL. */
-const FILTER_KEYS = ["type", "payout_status", "range", "from", "to", "dir"];
-
-export function ExportDialog({
-  exportUrl,
-  currentCount,
-  hasMore,
-  filtersActive,
-  today,
-  locale,
-  labels: t,
-}: {
-  /** Route Handler path, e.g. "/en/s/sol/payouts/transactions/export". */
-  exportUrl: string;
+/** What every export dialog needs to offer the scopes. */
+export type ScopeContext = {
   /** Rows on the current page and whether more pages exist (for "N+ items matching your search"). */
   currentCount: number;
   hasMore: boolean;
@@ -68,23 +58,223 @@ export function ExportDialog({
   today: string;
   /** BCP-47 locale for numbers and calendar names. */
   locale: string;
+  /** Month filter of the page ("YYYY-MM"): the dialogs then open on "items matching your search". */
+  month: string | null;
+};
+
+/** Filter / sort / cursor params copied from the page URL into the export request. */
+const FILTER_KEYS = ["type", "payout_status", "range", "from", "to", "dir"];
+
+/**
+ * Export request params: the page's filters and sort (+ its cursor for "current"), the scope and the date span.
+ * `pageSearch` is the page URL's query AS IT WAS WHEN THE DIALOG OPENED (useOpenSnapshot), so a navigation
+ * committing while the dialog is open can't make the rows disagree with what the dialog was set up for.
+ */
+export function exportParams(scope: ExportScope, range: CalendarRangeValue, pageSearch: string): URLSearchParams {
+  const page = new URLSearchParams(pageSearch);
+  const params = new URLSearchParams();
+  for (const k of FILTER_KEYS) page.getAll(k).forEach((v) => params.append(k, v));
+  if (scope === "current") {
+    for (const k of ["after", "before"]) {
+      const v = page.get(k);
+      if (v) params.set(k, v);
+    }
+  }
+  params.set("scope", scope);
+  if (scope === "dates" && range.from) {
+    params.set("efrom", range.from);
+    params.set("eto", range.to ?? range.from);
+  }
+  return params;
+}
+
+/** Scope + date span state of one dialog. */
+export function useExportScope(filtersActive: boolean, month: string | null) {
+  const [scope, setScopeState] = useState<ExportScope>(month ? "search" : "current");
+  const [range, setRange] = useState<CalendarRangeValue>({ from: null, to: null });
+  // "search" was chosen for the user because of a Month filter (not by them): undo it once the month is gone.
+  const auto = useRef(Boolean(month));
+  return {
+    scope,
+    /** A scope the user picked. */
+    setScope: (s: ExportScope) => {
+      auto.current = false;
+      setScopeState(s);
+    },
+    range,
+    setRange,
+    /**
+     * Call when the dialog opens: with a Month filter it opens on "items matching your search" (= that month);
+     * without filters that option is unavailable.
+     */
+    resetForOpen: () => {
+      if (month) {
+        auto.current = true;
+        setScopeState("search");
+      } else if (scope === "search" && (auto.current || !filtersActive)) {
+        auto.current = false;
+        setScopeState("current");
+      }
+    },
+    missingDates: scope === "dates" && !range.from,
+  };
+}
+
+/**
+ * The page URL's query captured when a dialog opens, and whether a filter change is still loading
+ * (the export buttons wait for it: the dialog is set up from the committed page).
+ */
+export function useOpenSnapshot() {
+  const { isPending } = useUrlState();
+  const snapshot = useRef("");
+  return {
+    isPending,
+    take: () => {
+      snapshot.current = window.location.search;
+    },
+    get: () => snapshot.current,
+  };
+}
+
+/** "Export" radio group: Current page / All items / N+ matching your search / Items by date (+ calendar). */
+export function ScopeFieldset({
+  state,
+  ctx,
+  labels: t,
+  disabled,
+  name,
+}: {
+  state: ReturnType<typeof useExportScope>;
+  ctx: ScopeContext;
   labels: ExportLabels;
+  disabled: boolean;
+  /** Radio group name (unique per dialog). */
+  name: string;
 }) {
+  const { scope, setScope, range, setRange } = state;
+  const nf = new Intl.NumberFormat(ctx.locale);
+  const dateFmt = new Intl.DateTimeFormat(ctx.locale, { dateStyle: "medium", timeZone: "UTC" });
+  const showDate = (d: string) => dateFmt.format(new Date(`${d}T00:00:00Z`));
+  const searchLabel = !ctx.filtersActive
+    ? t.scopeSearchNone
+    : fmt(ctx.hasMore ? t.scopeSearchMore : t.scopeSearch, { count: nf.format(ctx.currentCount) });
+  return (
+    <fieldset disabled={disabled} className="flex flex-col">
+      <legend className="mb-1.5 text-[13px] font-medium text-ink">{t.exportSection}</legend>
+      <label className={OPTION}>
+        <input type="radio" name={name} className={RADIO} checked={scope === "current"} onChange={() => setScope("current")} />
+        {t.scopeCurrent}
+      </label>
+      <label className={OPTION}>
+        <input type="radio" name={name} className={RADIO} checked={scope === "all"} onChange={() => setScope("all")} />
+        {t.scopeAll}
+      </label>
+      <label className={OPTION}>
+        <input
+          type="radio"
+          name={name}
+          className={RADIO}
+          checked={scope === "search"}
+          disabled={!ctx.filtersActive}
+          onChange={() => setScope("search")}
+        />
+        {searchLabel}
+      </label>
+      <label className={OPTION}>
+        <input type="radio" name={name} className={RADIO} checked={scope === "dates"} onChange={() => setScope("dates")} />
+        {t.scopeDates}
+      </label>
+      {scope === "dates" ? (
+        <div className="mt-2 rounded-xl border border-line p-3">
+          <CalendarRange value={range} onChange={setRange} max={ctx.today} locale={ctx.locale} labels={{ prev: t.prevMonth, next: t.nextMonth }} />
+          <p className="mt-3 text-xs text-subdued" aria-live="polite">
+            {range.from ? (
+              <>
+                <span className="sr-only">{t.startDate}: </span>
+                <span className="font-medium text-ink">{showDate(range.from)}</span>
+                {" – "}
+                <span className="sr-only">{t.endDate}: </span>
+                <span className="font-medium text-ink">{showDate(range.to ?? range.from)}</span>
+              </>
+            ) : (
+              t.pickRange
+            )}
+          </p>
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}
+
+const RADIO = "size-4 shrink-0 accent-primary";
+const OPTION = "flex items-center gap-2 py-1 text-[13px] text-ink has-disabled:text-faint";
+
+/** Modal frame: title bar with a close button, scrolling body, footer. */
+export function ExportModal({
+  dialogRef,
+  title,
+  closeLabel,
+  onClose,
+  onDismiss,
+  footer,
+  children,
+}: {
+  dialogRef: RefObject<HTMLDialogElement | null>;
+  title: string;
+  closeLabel: string;
+  /** Close button / backdrop click. */
+  onClose: () => void;
+  /** The dialog closed by any means (Esc included). */
+  onDismiss: () => void;
+  footer: ReactNode;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      onClose={onDismiss}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose(); // backdrop
+      }}
+      className="m-auto max-h-[calc(100dvh-32px)] w-[min(640px,calc(100vw-32px))] overflow-hidden rounded-xl bg-surface p-0 text-ink shadow-[var(--shadow-popover)] backdrop:bg-black/40"
+    >
+      <div className="flex max-h-[calc(100dvh-32px)] flex-col">
+        <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+          <h2 id={titleId} className="text-sm font-semibold">
+            {title}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={closeLabel}
+            className="grid size-7 place-items-center rounded-lg text-subdued hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <IconX />
+          </button>
+        </header>
+        <div className="flex flex-col gap-4 overflow-y-auto px-4 py-4">{children}</div>
+        <footer className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">{footer}</footer>
+      </div>
+    </dialog>
+  );
+}
+
+export function ExportDialog({ labels: t, exportUrl, ...ctx }: ScopeContext & { exportUrl: string; labels: ExportLabels }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const abort = useRef<AbortController | null>(null);
-  const titleId = useId();
-  const [scope, setScope] = useState<Scope>("current");
+  const scope = useExportScope(ctx.filtersActive, ctx.month);
+  const page = useOpenSnapshot();
   const [format, setFormat] = useState<Format>("excel");
-  const [range, setRange] = useState<CalendarRangeValue>({ from: null, to: null });
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const busy = status.kind === "running";
-  const nf = new Intl.NumberFormat(locale);
-  const dateFmt = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" });
-  const showDate = (d: string) => dateFmt.format(new Date(`${d}T00:00:00Z`));
+  const nf = new Intl.NumberFormat(ctx.locale);
 
   function openDialog() {
+    page.take();
     setStatus({ kind: "idle" });
-    if (!filtersActive && scope === "search") setScope("current");
+    scope.resetForOpen();
     dialog.current?.showModal();
   }
 
@@ -95,25 +285,12 @@ export function ExportDialog({
 
   async function runExport() {
     if (busy) return;
-    if (scope === "dates" && !range.from) {
+    if (scope.missingDates) {
       setStatus({ kind: "error", message: t.exportBadRequest });
       return;
     }
-    const page = new URLSearchParams(window.location.search);
-    const params = new URLSearchParams();
-    for (const k of FILTER_KEYS) page.getAll(k).forEach((v) => params.append(k, v));
-    if (scope === "current") {
-      for (const k of ["after", "before"]) {
-        const v = page.get(k);
-        if (v) params.set(k, v);
-      }
-    }
-    params.set("scope", scope);
+    const params = exportParams(scope.scope, scope.range, page.get());
     params.set("format", format);
-    if (scope === "dates" && range.from) {
-      params.set("efrom", range.from);
-      params.set("eto", range.to ?? range.from);
-    }
 
     const ac = new AbortController();
     abort.current = ac;
@@ -153,126 +330,52 @@ export function ExportDialog({
     }
   }
 
-  const searchLabel = !filtersActive
-    ? t.scopeSearchNone
-    : fmt(hasMore ? t.scopeSearchMore : t.scopeSearch, { count: nf.format(currentCount) });
-  const radio = "size-4 shrink-0 accent-primary";
-  const option = "flex items-center gap-2 py-1 text-[13px] text-ink has-disabled:text-faint";
-
   return (
     <>
-      <Button variant="primary" onClick={openDialog}>
+      <Button variant="primary" onClick={openDialog} disabled={page.isPending}>
         {t.exportButton}
       </Button>
-      <dialog
-        ref={dialog}
-        aria-labelledby={titleId}
-        onClose={() => abort.current?.abort()}
-        onClick={(e) => {
-          if (e.target === dialog.current) closeDialog(); // backdrop
-        }}
-        className="m-auto max-h-[calc(100dvh-32px)] w-[min(640px,calc(100vw-32px))] overflow-hidden rounded-xl bg-surface p-0 text-ink shadow-[var(--shadow-popover)] backdrop:bg-black/40"
-      >
-        <div className="flex max-h-[calc(100dvh-32px)] flex-col">
-          <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
-            <h2 id={titleId} className="text-sm font-semibold">
-              {t.exportTitle}
-            </h2>
-            <button
-              type="button"
-              onClick={closeDialog}
-              aria-label={t.close}
-              className="grid size-7 place-items-center rounded-lg text-subdued hover:bg-black/5 focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <IconX />
-            </button>
-          </header>
-
-          <div className="flex flex-col gap-4 overflow-y-auto px-4 py-4">
-            <fieldset disabled={busy} className="flex flex-col">
-              <legend className="mb-1.5 text-[13px] font-medium text-ink">{t.exportSection}</legend>
-              <label className={option}>
-                <input type="radio" name="scope" className={radio} checked={scope === "current"} onChange={() => setScope("current")} />
-                {t.scopeCurrent}
-              </label>
-              <label className={option}>
-                <input type="radio" name="scope" className={radio} checked={scope === "all"} onChange={() => setScope("all")} />
-                {t.scopeAll}
-              </label>
-              <label className={option}>
-                <input
-                  type="radio"
-                  name="scope"
-                  className={radio}
-                  checked={scope === "search"}
-                  disabled={!filtersActive}
-                  onChange={() => setScope("search")}
-                />
-                {searchLabel}
-              </label>
-              <label className={option}>
-                <input type="radio" name="scope" className={radio} checked={scope === "dates"} onChange={() => setScope("dates")} />
-                {t.scopeDates}
-              </label>
-              {scope === "dates" ? (
-                <div className="mt-2 rounded-xl border border-line p-3">
-                  <CalendarRange
-                    value={range}
-                    onChange={setRange}
-                    max={today}
-                    locale={locale}
-                    labels={{ prev: t.prevMonth, next: t.nextMonth }}
-                  />
-                  <p className="mt-3 text-xs text-subdued" aria-live="polite">
-                    {range.from ? (
-                      <>
-                        <span className="sr-only">{t.startDate}: </span>
-                        <span className="font-medium text-ink">{showDate(range.from)}</span>
-                        {" – "}
-                        <span className="sr-only">{t.endDate}: </span>
-                        <span className="font-medium text-ink">{showDate(range.to ?? range.from)}</span>
-                      </>
-                    ) : (
-                      t.pickRange
-                    )}
-                  </p>
-                </div>
-              ) : null}
-            </fieldset>
-
-            <fieldset disabled={busy} className="flex flex-col">
-              <legend className="mb-1.5 text-[13px] font-medium text-ink">{t.exportAs}</legend>
-              <label className={option}>
-                <input type="radio" name="format" className={radio} checked={format === "excel"} onChange={() => setFormat("excel")} />
-                {t.formatExcel}
-              </label>
-              <label className={option}>
-                <input type="radio" name="format" className={radio} checked={format === "plain"} onChange={() => setFormat("plain")} />
-                {t.formatPlain}
-              </label>
-            </fieldset>
-
-            {status.kind === "error" ? <Banner tone="critical" title={status.message} /> : null}
-            {status.kind === "done" ? <Banner tone="success" title={fmt(t.exportDone, { count: nf.format(status.rows) })} /> : null}
-          </div>
-
-          <footer className="flex items-center justify-end gap-2 border-t border-line px-4 py-3">
+      <ExportModal
+        dialogRef={dialog}
+        title={t.exportTitle}
+        closeLabel={t.close}
+        onClose={closeDialog}
+        onDismiss={() => abort.current?.abort()}
+        footer={
+          <>
             <p className="mr-auto text-xs text-subdued tnum" aria-live="polite">
               {status.kind === "running" ? (status.rows ? fmt(t.exportProgress, { count: nf.format(status.rows) }) : t.exportPreparing) : null}
             </p>
             <Button onClick={closeDialog}>{status.kind === "done" ? t.close : t.cancel}</Button>
-            <Button variant="primary" onClick={runExport} disabled={busy || (scope === "dates" && !range.from)} aria-busy={busy || undefined}>
+            <Button variant="primary" onClick={runExport} disabled={busy || scope.missingDates} aria-busy={busy || undefined}>
               {busy ? <Spinner /> : <IconUpload />}
               {t.exportItems}
             </Button>
-          </footer>
-        </div>
-      </dialog>
+          </>
+        }
+      >
+        <ScopeFieldset state={scope} ctx={ctx} labels={t} disabled={busy} name="csv-scope" />
+
+        <fieldset disabled={busy} className="flex flex-col">
+          <legend className="mb-1.5 text-[13px] font-medium text-ink">{t.exportAs}</legend>
+          <label className={OPTION}>
+            <input type="radio" name="csv-format" className={RADIO} checked={format === "excel"} onChange={() => setFormat("excel")} />
+            {t.formatExcel}
+          </label>
+          <label className={OPTION}>
+            <input type="radio" name="csv-format" className={RADIO} checked={format === "plain"} onChange={() => setFormat("plain")} />
+            {t.formatPlain}
+          </label>
+        </fieldset>
+
+        {status.kind === "error" ? <Banner tone="critical" title={status.message} /> : null}
+        {status.kind === "done" ? <Banner tone="success" title={fmt(t.exportDone, { count: nf.format(status.rows) })} /> : null}
+      </ExportModal>
     </>
   );
 }
 
-function IconUpload() {
+export function IconUpload() {
   return (
     <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M10 13V3.5M6.5 7 10 3.5 13.5 7M4 12.5v2.5a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 16 15v-2.5" />
@@ -280,7 +383,7 @@ function IconUpload() {
   );
 }
 
-function Spinner() {
+export function Spinner() {
   return (
     <svg width="16" height="16" viewBox="0 0 20 20" className="animate-spin" aria-hidden>
       <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" strokeWidth="2" opacity=".25" />

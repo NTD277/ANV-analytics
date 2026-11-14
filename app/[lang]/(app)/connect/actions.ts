@@ -2,6 +2,7 @@
 
 import { refresh, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
+import { normalizeLoginEmail } from "@/lib/admin-groups";
 import { assertSession } from "@/lib/auth/require";
 import { fmt, isLocale, type Locale } from "@/lib/i18n/config";
 import { statusMessages } from "@/lib/i18n/messages/status";
@@ -48,7 +49,7 @@ export type ShopFacts = {
 
 export type TestResult =
   | { kind: "session"; message: string }
-  | { kind: "invalid"; field: "domain" | "clientId" | "clientSecret" | "paypal"; message: string }
+  | { kind: "invalid"; field: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypal"; message: string }
   | {
       kind: "failed";
       domain: string;
@@ -313,6 +314,8 @@ export async function testConnection(formData: FormData): Promise<TestResult> {
   if (!domain) return { kind: "invalid", field: "domain", message: t.invalidDomain };
   if (!clientId) return { kind: "invalid", field: "clientId", message: t.requiredClientId };
   if (!clientSecret) return { kind: "invalid", field: "clientSecret", message: t.requiredClientSecret };
+  const loginEmail = field(formData, "loginEmail", 300);
+  if (loginEmail && !normalizeLoginEmail(loginEmail)) return { kind: "invalid", field: "loginEmail", message: t.invalidLoginEmail };
   if (Boolean(ppId) !== Boolean(ppSecret)) return { kind: "invalid", field: "paypal", message: t.paypalIncomplete };
 
   const [shopify, paypal, stores] = await Promise.all([
@@ -349,6 +352,8 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
   if (!domain) return { error: t.invalidDomain };
   if (!clientId) return { error: t.requiredClientId };
   if (!clientSecret) return { error: t.requiredClientSecret };
+  const loginEmail = field(formData, "loginEmail", 300);
+  if (loginEmail && !normalizeLoginEmail(loginEmail)) return { error: t.invalidLoginEmail };
   if (Boolean(ppId) !== Boolean(ppSecret)) return { error: t.paypalIncomplete };
 
   let id: string;
@@ -356,6 +361,7 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
     const saved = await upsertStore({
       domain,
       label: field(formData, "label", 100),
+      loginEmail,
       clientId,
       clientSecret,
       paypal: ppId && ppSecret ? { clientId: ppId, clientSecret: ppSecret, sandbox: formData.get("paypalSandbox") === "on" } : null,

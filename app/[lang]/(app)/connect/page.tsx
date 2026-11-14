@@ -7,7 +7,7 @@ import { common } from "@/lib/i18n/messages/common";
 import { connectMessages } from "@/lib/i18n/messages/stores";
 import { isDemoStore } from "@/lib/shopify/demo";
 import { loadAppContext } from "@/lib/store-context";
-import { canWriteStores, listStores, toPublicStore, type PublicStore } from "@/lib/stores/repository";
+import { canWriteStores, listStores, normalizeShopDomain, toPublicStore, type PublicStore } from "@/lib/stores/repository";
 import { ConnectForm } from "./connect-form";
 import { RemoveStoreButton } from "./remove-store-button";
 import { SetupGuide } from "./setup-guide";
@@ -39,6 +39,8 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
   const domainParam = typeof sp.domain === "string" ? sp.domain.slice(0, 200) : "";
   const stores = (await listStores()).map(toPublicStore);
   const canWrite = canWriteStores();
+  // "How to fix" links open /connect?domain=…: start from what that store already has (never its secrets)
+  const known = domainParam ? stores.find((s) => s.domain === normalizeShopDomain(domainParam)) : undefined;
 
   return (
     <Page title={t.title} subtitle={t.subtitle} backHref={`/${lang}`}>
@@ -54,7 +56,15 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
           <SetupGuide lang={lang} open={stores.length === 0} />
         </div>
         <div className="flex min-w-0 flex-col gap-4 lg:col-start-1 lg:row-start-1">
-          <ConnectForm key={domainParam} lang={lang} initialDomain={domainParam} canWrite={canWrite} t={t} />
+          <ConnectForm
+            key={domainParam}
+            lang={lang}
+            initialDomain={domainParam}
+            initialLabel={known?.label ?? ""}
+            initialLoginEmail={known?.loginEmail ?? ""}
+            canWrite={canWrite}
+            t={t}
+          />
           <ConfiguredStores lang={lang} stores={stores} canWrite={canWrite} />
         </div>
       </div>

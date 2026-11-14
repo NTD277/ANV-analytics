@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { IconCheck, IconChevronDown, IconSearch, IconX } from "@/components/ui/icons";
 import { PAGINATION_KEYS, useUrlState } from "./url-state";
 
@@ -19,6 +19,7 @@ export function Popover({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const id = useId();
 
   useEffect(() => {
@@ -35,16 +36,48 @@ export function Popover({
     };
   }, [open]);
 
+  // The panel is position:fixed, anchored to the trigger, so an overflow-hidden ancestor (a Card around a
+  // short list) can't clip it. It stays inside the viewport horizontally (phones) and opens upwards when
+  // there is more room above. Placed before paint, and again on scroll / resize.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const anchor = ref.current?.getBoundingClientRect();
+      const el = panel.current;
+      if (!anchor || !el) return;
+      const margin = 8;
+      const gap = 4;
+      const vw = document.documentElement.clientWidth;
+      const vh = window.innerHeight;
+      const w = Math.min(width, vw - 2 * margin);
+      const left = Math.max(margin, Math.min(align === "end" ? anchor.right - w : anchor.left, vw - w - margin));
+      const below = vh - anchor.bottom - gap - margin;
+      const above = anchor.top - gap - margin;
+      const up = below < 200 && above > below;
+      el.style.width = `${w}px`;
+      el.style.left = `${left}px`;
+      el.style.top = up ? "" : `${anchor.bottom + gap}px`;
+      el.style.bottom = up ? `${vh - anchor.top + gap}px` : "";
+      el.style.maxHeight = `${Math.max(120, Math.min(vh * 0.7, up ? above : below))}px`;
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, width, align]);
+
   return (
     <div ref={ref} className="relative">
       {trigger({ open, toggle: () => setOpen((o) => !o), id })}
       {open ? (
         <div
+          ref={panel}
           id={id}
           role="dialog"
-          className={`absolute top-[calc(100%+4px)] z-40 max-h-[70vh] overflow-auto rounded-xl bg-surface p-1.5 shadow-[var(--shadow-popover)] ${
-            align === "end" ? "right-0" : "left-0"
-          }`}
+          className="fixed z-50 overflow-auto rounded-xl bg-surface p-1.5 shadow-[var(--shadow-popover)]"
           style={{ width }}
         >
           {children(() => setOpen(false))}

@@ -15,8 +15,16 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | `SHOPIFY_STORE_<KEY>_CLIENT_ID` | ✅ / store | Dev Dashboard → app → Settings |
 | `SHOPIFY_STORE_<KEY>_CLIENT_SECRET` | ✅ / store | Sensitive |
 | `SHOPIFY_STORE_<KEY>_LABEL` | | Tên hiển thị |
+| `SHOPIFY_STORE_<KEY>_LOGIN_EMAIL` | | Email chủ store dùng để đăng nhập Shopify. Dùng để nhóm store (trang chủ, menu chọn store, Xuất tất cả store). App không tự lấy email này từ Shopify ở bất kỳ gói nào, nên muốn nhóm store thì phải khai báo |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID` / `_PAYPAL_CLIENT_SECRET` | | PayPal REST app (Live) của tài khoản PayPal Business gắn với store, bật **Transaction search** |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX` | | `1` nếu dùng sandbox |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | cho Export to Sheets | Toàn bộ nội dung file JSON key của Google service account (hoặc chuỗi base64 của nó). Sensitive. Xem [Export to Google Sheets](#export-to-google-sheets) |
+| `GOOGLE_SHEET_ID` | cho Export to Sheets | ID hoặc nguyên link của Google Sheet nhận dữ liệu (dùng chung cho mọi store) |
+| `SHOPIFY_STORE_<KEY>_SHEET_ID` | | Tuỳ chọn: sheet riêng cho store này (ghi đè `GOOGLE_SHEET_ID`) |
+| `SHOPIFY_STORE_<KEY>_SHEET_TAB` | | Tuỳ chọn: tên tab. Mặc định = `LABEL` của store (vd. `SOL Footwear`); tab tháng = tên này + ` MM/YY` |
+| `CRON_SECRET` | cho export tự động | Chuỗi ngẫu nhiên ≥ 16 ký tự (Sensitive). Bật export tự động theo tháng lúc 00:00 UTC |
+| `SHOPIFY_STORE_<KEY>_SHEET_MONTHLY` | | `0` = không export tự động store này |
+| `GOOGLE_SHEET_MONTH_FORMAT` | | `MM/YY` hoặc `MM/YYYY` cho tab tháng mới (mặc định: theo các tab tháng đang có) |
 | `DEMO_STORE` | | `1` = thêm "Demo store" dữ liệu giả (chỉ dùng local, **không** đặt trên Vercel) |
 
 `<KEY>` là tên tuỳ ý (chữ, số, `_`), ví dụ `SOL`. Xem [.env.example](.env.example).
@@ -34,6 +42,38 @@ Trên Vercel: Settings → Environment Variables → dán cả khối `.env` →
 4. Đổi scope sau này = release version mới **và** duyệt lại trên store.
 
 Trang **Connect store** (`/en/connect`) kiểm tra domain + Client ID + secret (không lưu) và tạo sẵn khối biến môi trường để dán vào Vercel.
+
+Trang chủ (**Tất cả cửa hàng**), menu chọn store trên thanh trên cùng và hộp thoại **Xuất tất cả store** nhóm các store theo **email login Shopify của chủ store** — khai báo bằng `SHOPIFY_STORE_<KEY>_LOGIN_EMAIL` (hoặc ô "Email login" ở trang Connect). App không tự lấy email này từ Shopify (ở mọi gói): Shopify chỉ cho app đọc chủ tài khoản (`shop.accountOwner`, cần scope `read_users`) ở store gói **Plus / Advanced**, các store hiện tại đều không đọc được; "Store email" trong Settings → General là email liên hệ, không phải email login, nên không dùng. Nhóm xếp theo email; store chưa khai báo nằm cuối, nhóm "Chưa khai báo email login". Chưa store nào khai báo thì không hiện nhóm.
+
+## Export to Google Sheets
+
+Nút **Export to Sheets** ở trang Order transactions ghi giao dịch vào một tab của Google Sheet (cùng các lựa chọn phạm vi như Export CSV: trang hiện tại / tất cả / theo bộ lọc / theo khoảng ngày):
+
+- **Xuất tất cả store** (cạnh Xuất ra Sheets): chọn tháng → danh sách mọi store đang kết nối (tab đích `<tên store> MM/YY`, "tab mới" nếu chưa có, hoặc lý do không xuất được: chưa sẵn sàng, chưa bật Shopify Payments, tháng chưa tới…) → tick store (hoặc tick ô của cả nhóm email login) → Xuất. Các store chạy song song, mỗi store hiện tiến độ và kết quả riêng; tab thiếu thì tự tạo. Huỷ = dừng các store còn đang đọc Shopify (không tạo / ghi tab).
+- **Bộ lọc Tháng** (cạnh bộ lọc ngày): chọn 1 tháng → danh sách, Xuất file và Xuất ra Sheets đều theo tháng đó; hai hộp thoại tự chọn "N mục khớp với bộ lọc", Xuất ra Sheets tự chọn tab của tháng (vd. `SOL Footwear 10/26`, chưa có thì tạo). "Tháng trước" / "Từ đầu tháng" trong bộ lọc ngày cũng tính là chọn tháng.
+- **Chọn tab** ngay trong hộp thoại (danh sách tab lấy trực tiếp từ sheet, nhớ lựa chọn cuối cho từng store). Mặc định là tab trùng `LABEL` của store; nếu sheet chưa có tab đó thì app tự tạo.
+- Tab trống → ghi 17 cột của file Export CSV Shopify + cột cuối **Transaction ID** (dùng để nhận ra giao dịch đã có).
+- Tab đã có dữ liệu → cột được **khớp theo tên ở dòng 1** (không phân biệt hoa/thường), nên có thể đổi thứ tự cột hoặc chèn cột riêng (vd. `Ads fees`): cột riêng **không bao giờ bị ghi** (dòng mới để trống ô đó, dòng cũ giữ nguyên giá trị bạn nhập); cột export mà tab không có thì bỏ qua. Thiếu cột `Transaction ID` → app tự thêm vào sau cột cuối; các dòng chưa có ID (vd. dán từ file CSV Shopify) được nhận ra theo Transaction Date + Type + Order + Amount và điền ID vào. Dòng 1 không có cột nào trùng tên → báo lỗi, không ghi gì.
+- Giao dịch **mới** được thêm tiếp xuống dưới dòng cuối có dữ liệu export, cũ trước mới sau. Giao dịch **đã có** (cùng Transaction ID) được cập nhật tại chỗ nếu có thay đổi (Payout Status `pending` → `in_transit` → `paid`, Payout Date, Payout ID…). Bấm nhiều lần không tạo dòng trùng.
+- Số tiền (Amount, Fee, Net, Presentment Amount) là số, cộng được bằng `SUM`; các cột còn lại là chữ (không bị Sheets tự đổi thành ngày / công thức).
+
+### Tự động export theo tháng (00:00 UTC mỗi ngày)
+
+- Mỗi store, mỗi tháng một tab: `<LABEL> MM/YY` hoặc `<LABEL> MM/YYYY` (vd. `SOL Footwear 11/26`). Tab đã có (viết kiểu nào cũng nhận) thì ghi vào đó; chưa có thì app tự tạo theo kiểu `MM/YY` (trừ khi các tab tháng trong sheet đa số dùng `MM/YYYY`, hoặc đặt `GOOGLE_SHEET_MONTH_FORMAT`).
+- Vercel Cron (`vercel.json`) gọi `/api/cron/sheets` mỗi ngày lúc `0 0 * * *` (UTC). Mỗi lần chạy cập nhật **toàn bộ** giao dịch từ đầu tháng tới hôm nay: thêm giao dịch mới + cập nhật Payout Status. 10 ngày đầu tháng chạy thêm tháng trước (payout của cuối tháng trước về trong mấy ngày này). Tháng tính theo múi giờ của store (giống Shopify admin).
+- Cần biến `CRON_SECRET` (chuỗi ngẫu nhiên ≥ 16 ký tự, Sensitive): Vercel tự gửi nó trong header khi gọi cron; thiếu thì endpoint từ chối. Tắt cho 1 store: `SHOPIFY_STORE_<KEY>_SHEET_MONTHLY=0`.
+- Gói **Hobby**: cron tối đa 1 lần/ngày và Vercel chạy vào một lúc bất kỳ trong khung 00:00–00:59 UTC. Xem lần chạy: Vercel → Project → Settings → Cron Jobs (có nút **Run** để chạy ngay) / Logs (`[cron/sheets]`).
+- Chạy tay / điền tháng cũ: `curl -H "Authorization: Bearer $CRON_SECRET" "https://<domain>/api/cron/sheets?store=<store-id>&month=2026-09"` (bỏ `month` = tháng hiện tại; bỏ `store` = mọi store).
+- Shopify **không có webhook** cho payout / balance transaction, nên không thể "realtime" thật: muốn cập nhật dày hơn 1 lần/ngày thì gọi cùng URL trên định kỳ (Vercel Pro cho phép cron mỗi phút, hoặc dịch vụ cron ngoài như cron-job.org với header `Authorization`).
+
+Cài đặt (một lần):
+
+1. [console.cloud.google.com](https://console.cloud.google.com) → tạo (hoặc chọn) project → **APIs & Services → Library** → bật **Google Sheets API**.
+2. **IAM & Admin → Service Accounts → Create service account** (không cần cấp role) → mở service account → tab **Keys → Add key → Create new key → JSON** → tải file JSON về.
+3. Mở Google Sheet → **Share** → thêm email của service account (dạng `ten@project.iam.gserviceaccount.com`, có trong file JSON ở `client_email`) với quyền **Editor**.
+4. Biến môi trường: `GOOGLE_SERVICE_ACCOUNT_JSON` = toàn bộ nội dung file JSON (Vercel: đánh dấu Sensitive), `GOOGLE_SHEET_ID` = link sheet. Tên tab mặc định = `SHOPIFY_STORE_<KEY>_LABEL` → đặt tên tab trong sheet giống label (vd. `SOL Footwear`, `Halo Sneaker`), hoặc đặt `SHOPIFY_STORE_<KEY>_SHEET_TAB`. Redeploy.
+
+Trên Vercel dán nguyên nội dung file JSON (nhiều dòng cũng được). Trong `.env.local`, cách chắc chắn nhất là dùng base64 trên một dòng: `node -e "console.log(Buffer.from(require('fs').readFileSync('key.json')).toString('base64'))"` → `GOOGLE_SERVICE_ACCOUNT_JSON=<chuỗi base64>`.
 
 ## Chạy local
 
@@ -62,5 +102,6 @@ Local (không phải Vercel) có thể lưu store ngay trong trang Connect: secr
 - `lib/shopify/client.ts` — token client-credentials (24h, cache trong RAM theo store + credentials), GraphQL Admin API `2026-10`, tự retry khi bị throttle / lỗi mạng.
 - `lib/shopify/*.ts` — dữ liệu từng trang, cache bằng `'use cache'` (`cacheLife` trong `next.config.ts`); nút **Refresh** xoá cache của store (`updateTag`) và lấy token mới. Lưu ý: cache mặc định (trong RAM, `next start` / mỗi instance Vercel) **xoá** entry khi quá `revalidate` và request sau phải chờ Shopify — `revalidate` chính là tuổi tối đa của dữ liệu khi chạy production (chỉ `next dev` mới phục vụ dữ liệu cũ tới `expire`).
 - `lib/shopify/transactions-export.ts` + `.../payouts/transactions/export/route.ts` — Export CSV 17 cột giống Shopify, stream từng trang 250 dòng.
+- `lib/google/sheets.ts` + `lib/shopify/transactions-sheet.ts` + `.../payouts/transactions/sheet/route.ts` — Export to Sheets: service account (JWT, không cần SDK), upsert theo Transaction ID, tiến độ trả về dạng NDJSON.
 - `lib/paypal/*` — PayPal Transaction Search + Balances API.
 - Trang shell tĩnh hiện ngay, dữ liệu stream vào theo từng khối (`<Suspense>`).

@@ -18,6 +18,9 @@ export const storesMessages = defineMessages({
     colSessions: "Sessions",
     colConversion: "Conversion rate",
     tableLabel: "Stores and key metrics for the selected period",
+    loginEmail: "Login email",
+    loginUnknown: "No login email set",
+    loginUnknownHint: "set SHOPIFY_STORE_<KEY>_LOGIN_EMAIL (or the login email field on the Connect page) to group these stores",
     previousValue: "Previous period: {value}",
     devStore: "Development",
     plus: "Plus",
@@ -57,6 +60,9 @@ export const storesMessages = defineMessages({
     colSessions: "Sessions",
     colConversion: "Conversion rate",
     tableLabel: "Danh sách cửa hàng và chỉ số chính trong khoảng thời gian đã chọn",
+    loginEmail: "Email login",
+    loginUnknown: "Chưa khai báo email login",
+    loginUnknownHint: "khai báo SHOPIFY_STORE_<KEY>_LOGIN_EMAIL (hoặc ô Email login ở trang Kết nối) để nhóm các store này",
     previousValue: "Kỳ so sánh: {value}",
     devStore: "Development",
     plus: "Plus",
@@ -136,6 +142,9 @@ export const connectMessages = defineMessages({
     label: "Display name",
     optional: "optional",
     labelHelp: "Shown instead of the Shopify store name.",
+    loginEmail: "Owner's Shopify login email",
+    loginEmailHelp:
+      "The email the store owner signs in to Shopify with. The home page, the store switcher and Export all stores group the stores by it. The app can't get it from Shopify (Shopify only shares the account owner with apps on Plus or Advanced plans), so enter it here.",
     paypalSection: "PayPal",
     paypalSectionHelp: "Only needed for the PayPal page.",
     paypalClientId: "PayPal client ID",
@@ -148,6 +157,7 @@ export const connectMessages = defineMessages({
     invalidDomain: "Enter the store's myshopify domain, for example your-store.myshopify.com.",
     requiredClientId: "Enter the Client ID.",
     requiredClientSecret: "Enter the Client secret.",
+    invalidLoginEmail: "Enter an email address, for example owner@example.com, or leave it empty.",
     paypalIncomplete: "Enter both the PayPal client ID and secret, or leave both empty.",
     sessionExpired: "Your session has expired. Log in again, then retry.",
 
@@ -204,7 +214,7 @@ export const connectMessages = defineMessages({
     paypalUnreachable: "Couldn't reach PayPal: {message}",
 
     alreadyEnv: "This store is already configured with environment variables. Change the values in Vercel to update it.",
-    alreadyFile: "This store is already saved on this server. Saving again replaces its credentials.",
+    alreadyFile: "This store is already saved on this server. Saving again replaces its credentials, display name, login email and PayPal settings with what is in the form.",
     planBlocked: "The store's plan is “{plan}” — Shopify may block API access.",
 
     envTitle: "Environment variables",
@@ -290,6 +300,9 @@ export const connectMessages = defineMessages({
     label: "Tên hiển thị",
     optional: "không bắt buộc",
     labelHelp: "Hiển thị thay cho tên cửa hàng trên Shopify.",
+    loginEmail: "Email login Shopify của chủ store",
+    loginEmailHelp:
+      "Email chủ store dùng để đăng nhập Shopify. Trang chủ, menu chọn store và Xuất tất cả store nhóm các store theo email này. App không tự lấy được email này từ Shopify (Shopify chỉ cho app đọc chủ tài khoản ở gói Plus hoặc Advanced) nên cần nhập tay.",
     paypalSection: "PayPal",
     paypalSectionHelp: "Chỉ cần cho trang PayPal.",
     paypalClientId: "PayPal client ID",
@@ -302,6 +315,7 @@ export const connectMessages = defineMessages({
     invalidDomain: "Nhập domain myshopify của cửa hàng, ví dụ your-store.myshopify.com.",
     requiredClientId: "Nhập Client ID.",
     requiredClientSecret: "Nhập Client secret.",
+    invalidLoginEmail: "Nhập một địa chỉ email, ví dụ owner@example.com, hoặc để trống.",
     paypalIncomplete: "Nhập đủ cả PayPal client ID và secret, hoặc để trống cả hai.",
     sessionExpired: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại rồi thử lại.",
 
@@ -358,7 +372,7 @@ export const connectMessages = defineMessages({
     paypalUnreachable: "Không kết nối được PayPal: {message}",
 
     alreadyEnv: "Cửa hàng này đã được cấu hình bằng biến môi trường. Đổi giá trị trên Vercel để cập nhật.",
-    alreadyFile: "Cửa hàng này đã được lưu trên server. Lưu lại sẽ thay thế thông tin đăng nhập cũ.",
+    alreadyFile: "Cửa hàng này đã được lưu trên server. Lưu lại sẽ thay thông tin đăng nhập, tên hiển thị, email login và PayPal cũ bằng nội dung trong form.",
     planBlocked: "Gói của cửa hàng là “{plan}” — Shopify có thể chặn truy cập API.",
 
     envTitle: "Biến môi trường",

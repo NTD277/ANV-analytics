@@ -1,0 +1,101 @@
+import "server-only";
+import { todayInZone } from "@/lib/date-range";
+import { sheetSetupFor, sheetsClient, spreadsheetUrl, type ServiceAccount } from "@/lib/google/sheets";
+import { isDemoStore } from "@/lib/shopify/demo";
+import { getStoreStatus } from "@/lib/shopify/status";
+import { listStores } from "@/lib/stores/repository";
+import { monthKey, resolveMonthTab, type Month } from "./transactions-monthly";
+
+/**
+ * "Export all stores": every connected store with where its month goes ("<store> MM/YY") and whether it can be
+ * exported. Shared by the dialog's store list (GET) and the export itself (POST), both in
+ * app/[lang]/(app)/export-sheets/route.ts.
+ */
+
+export type StoreReason = "store_not_ready" | "payments_scopes" | "payments_inactive" | "not_configured" | "future_month" | "sheet_error";
+
+/** What the dialog may see about a store (no key material). */
+export type StoreTargetInfo = {
+  id: string;
+  name: string;
+  domain: string;
+  /** Login email of the store owner's Shopify account (configured); the dialog groups the stores by it. */
+  loginEmail: string | null;
+  eligible: boolean;
+  reason: StoreReason | null;
+  /** Shopify's / Google's explanation for `reason` (status code, error message). */
+  detail: string | null;
+  /** The month's tab: the existing one, else the name it will be created with. */
+  tab: string | null;
+  tabExists: boolean;
+  /** Link to the tab (or the spreadsheet when the tab doesn't exist yet). */
+  url: string | null;
+};
+
+/** Server-side extras needed to run the export. */
+export type StoreTarget = StoreTargetInfo & {
+  run: { account: ServiceAccount; spreadsheetId: string; base: string; timeZone: string; today: string } | null;
+};
+
+export async function loadStoreTargets(month: Month, now: Date): Promise<StoreTarget[]> {
+  const stores = (await listStores()).filter((s) => !isDemoStore(s));
+  const targets: StoreTarget[] = await Promise.all(
+    stores.map(async (store): Promise<StoreTarget> => {
+      const base: StoreTarget = {
+        id: store.id,
+        name: store.label || store.domain,
+        domain: store.domain,
+        loginEmail: store.loginEmail ?? null,
+        eligible: false,
+        reason: null,
+        detail: null,
+        tab: null,
+        tabExists: false,
+        url: null,
+        run: null,
+      };
+      const status = await getStoreStatus(store.id);
+      if (!status.ok) return { ...base, reason: "store_not_ready", detail: status.code };
+      const named = { ...base, name: store.label || status.shop.name || store.domain };
+      if (!status.features.paymentsScopes) return { ...named, reason: "payments_scopes" };
+      if (!status.features.payments) return { ...named, reason: "payments_inactive" }; // scopes granted, account not activated
+      const setup = sheetSetupFor(store, status.shop.name);
+      if (!setup.ok) return { ...named, reason: "not_configured", detail: setup.problems.join(", ") };
+      const timeZone = status.shop.ianaTimezone || "UTC";
+      const today = todayInZone(timeZone, now);
+      if (monthKey(month) > today.slice(0, 7)) return { ...named, reason: "future_month", detail: today };
+      return {
+        ...named,
+        eligible: true,
+        run: { account: setup.account, spreadsheetId: setup.spreadsheetId, base: setup.tab, timeZone, today },
+      };
+    }),
+  );
+
+  // One tab lookup per spreadsheet (stores usually share GOOGLE_SHEET_ID).
+  const bySheet = new Map<string, StoreTarget[]>();
+  for (const t of targets) if (t.run) bySheet.set(t.run.spreadsheetId, [...(bySheet.get(t.run.spreadsheetId) ?? []), t]);
+  await Promise.all(
+    [...bySheet].map(async ([spreadsheetId, group]) => {
+      try {
+        const book = await sheetsClient(group[0].run!.account, spreadsheetId).getSpreadsheet();
+        for (const t of group) {
+          const resolved = resolveMonthTab(book.tabs, t.run!.base, month);
+          const existing = book.tabs.find((x) => x.title === resolved.title);
+          t.tab = resolved.title;
+          t.tabExists = resolved.exists;
+          t.url = spreadsheetUrl(spreadsheetId, existing?.sheetId);
+        }
+      } catch (e) {
+        const err = e as { code?: string; message?: string };
+        for (const t of group) Object.assign(t, { eligible: false, reason: "sheet_error", detail: `${err?.code ?? "error"}: ${err?.message ?? String(e)}`, run: null });
+      }
+    }),
+  );
+  return targets.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function publicTarget({ run, ...info }: StoreTarget): StoreTargetInfo {
+  void run;
+  return info;
+}

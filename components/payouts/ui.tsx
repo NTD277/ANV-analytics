@@ -6,6 +6,8 @@ import { fmt, type Locale } from "@/lib/i18n/config";
 import { payoutsMessages, txnTypeLabels } from "@/lib/i18n/messages/payouts";
 import { paypalMessages } from "@/lib/i18n/messages/paypal";
 import type { ExportLabels } from "./export-dialog";
+import type { SheetLabels } from "./sheet-export-dialog";
+import type { AllStoresLabels } from "./all-stores-sheet-dialog";
 
 /* ------------------------------------------------------------------ status badges */
 
@@ -118,6 +120,47 @@ export function exportLabels(lang: Locale): ExportLabels {
     nextMonth: t.nextMonth,
     startDate: t.startDate,
     endDate: t.endDate,
+  };
+}
+
+export function allStoresLabels(lang: Locale): AllStoresLabels {
+  const t = payoutsMessages[lang];
+  const picked: Record<string, string> = {};
+  for (const [k, v] of Object.entries(t)) if (k.startsWith("all")) picked[k] = v;
+  return {
+    ...(picked as Omit<AllStoresLabels, "close" | "cancel" | "exportFailed" | "exportUnauthorized" | "errors">),
+    close: t.close,
+    cancel: t.cancel,
+    exportFailed: t.exportFailed,
+    exportUnauthorized: t.exportUnauthorized,
+    errors: sheetLabels(lang).errors,
+  };
+}
+
+export function sheetLabels(lang: Locale): SheetLabels {
+  const t = payoutsMessages[lang];
+  const errors: Record<string, string> = {};
+  for (const [k, v] of Object.entries(t)) if (k.startsWith("sheetErr_")) errors[k.slice("sheetErr_".length)] = v;
+  return {
+    sheetButton: t.sheetButton,
+    sheetTitle: t.sheetTitle,
+    sheetDestination: t.sheetDestination,
+    sheetTab: t.sheetTab,
+    sheetOpen: t.sheetOpen,
+    sheetHowItWorks: t.sheetHowItWorks,
+    sheetShareWith: t.sheetShareWith,
+    sheetNotConfigured: t.sheetNotConfigured,
+    sheetSetupHint: t.sheetSetupHint,
+    sheetSubmit: t.sheetSubmit,
+    sheetReading: t.sheetReading,
+    sheetWriting: t.sheetWriting,
+    sheetDone: t.sheetDone,
+    sheetTabLabel: t.sheetTabLabel,
+    sheetTabsLoading: t.sheetTabsLoading,
+    sheetNewTab: t.sheetNewTab,
+    sheetSkipped: t.sheetSkipped,
+    sheetAuto: t.sheetAuto,
+    errors,
   };
 }
 

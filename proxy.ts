@@ -61,5 +61,6 @@ export async function proxy(req: NextRequest) {
 export const config = {
   // The extension exclusion only applies to root-level files (public/ has no subfolders): a nested path
   // such as /en/s/x/orders/1.png must still pass through the session check.
-  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|robots\\.txt|[^/]+\\.(?:svg|png|jpg|jpeg|webp|ico|txt)$).*)"],
+  // /api/* is machine-to-machine (cron) and authenticates itself (bearer secret), so no locale / login here.
+  matcher: ["/((?!_next/static|_next/image|api/|favicon\\.ico|robots\\.txt|[^/]+\\.(?:svg|png|jpg|jpeg|webp|ico|txt)$).*)"],
 };

@@ -27,9 +27,11 @@ export function demoStoreConfig(): StoreConfig | null {
     id: "demo-store",
     domain: DEMO_DOMAIN,
     label: "Demo store",
+    loginEmail: "owner@demo-store.example",
     clientId: "demo",
     clientSecret: "demo",
     paypal: { clientId: "demo", clientSecret: "demo", sandbox: true },
+    sheet: { monthly: false }, // fixture data never goes to the real sheet automatically
     source: "env",
     createdAt: "2026-01-01T00:00:00.000Z",
   };

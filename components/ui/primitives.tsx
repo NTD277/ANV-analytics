@@ -165,7 +165,9 @@ export function LinkButton({
 
 export function Table({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className="overflow-x-auto">
+    // relative: absolutely positioned bits inside cells (sr-only labels) are clipped by this scroller
+    // instead of widening the whole page on phones
+    <div className="relative overflow-x-auto">
       <table className={cx("w-full border-collapse text-left text-[13px]", className)}>{children}</table>
     </div>
   );

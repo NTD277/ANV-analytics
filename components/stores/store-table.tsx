@@ -1,10 +1,11 @@
 import { io } from "next/cache";
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { Change } from "@/components/analytics/ui";
 import { DateRangeControl } from "@/components/date-range-control";
 import { errorMessage, statusExplanation } from "@/components/store-gate";
 import { Badge, cx, Skeleton, stretchedLink, Th } from "@/components/ui/primitives";
+import { groupByAdmin, hasAdminEmails } from "@/lib/admin-groups";
 import { resolveRange } from "@/lib/date-range";
 import { formatMoney, formatNumber, formatPercent } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
@@ -279,6 +280,59 @@ function qlNote(lang: Locale, failure: KpiFailure | null, plan: string): string 
   const t = storesMessages[lang];
   const base = fmt(t.qlFailed, { message: errorMessage(failure, lang) });
   return plan === "Basic" ? `${base} ${t.qlBasicHint}` : base;
+}
+
+/* ------------------------------------------------------------------ login email groups */
+
+/**
+ * The table body: one <tbody> per login email of the store owner's Shopify account (SHOPIFY_STORE_<KEY>_LOGIN_EMAIL;
+ * sorted by email, stores without one last), each headed by its email, every row still its own <Suspense>
+ * boundary. No headers while no store has a login email.
+ */
+export function GroupedStoreRows({ lang, stores, rp }: { lang: Locale; stores: PublicStore[]; rp: HomeRangeParams }) {
+  const groups = groupByAdmin(stores, (s) => s.loginEmail);
+  const headed = hasAdminEmails(groups);
+  return groups.map((g, i) => (
+    <tbody key={g.email?.toLowerCase() ?? ""}>
+      {headed ? <LoginGroupRow lang={lang} email={g.email} count={g.items.length} first={i === 0} /> : null}
+      {g.items.map((store) => (
+        <Suspense key={store.id} fallback={<StoreRowSkeleton lang={lang} store={store} />}>
+          <StoreRow lang={lang} store={store} rp={rp} />
+        </Suspense>
+      ))}
+    </tbody>
+  ));
+}
+
+function LoginGroupRow({ lang, email, count, first }: { lang: Locale; email: string | null; count: number; first: boolean }) {
+  const t = storesMessages[lang];
+  return (
+    <tr>
+      <th
+        scope="rowgroup"
+        colSpan={STORE_TABLE_COLUMNS}
+        className={cx("h-9 border-b border-line bg-surface-muted px-4 text-left text-[13px] font-normal", !first && "border-t")}
+      >
+        {/* sticky: stays in view when the table scrolls sideways on a phone */}
+        <span className="sticky left-4 inline-flex max-w-[calc(100vw-4rem)] items-center gap-2 align-middle">
+          <IconMail />
+          {email ? <span className="sr-only">{t.loginEmail}: </span> : null}
+          <span className={cx("truncate font-semibold", email ? "text-ink" : "text-subdued")}>{email ?? t.loginUnknown}</span>
+          <span className="shrink-0 text-xs text-subdued">· {count === 1 ? t.countOne : fmt(t.countMany, { count })}</span>
+          {email ? null : <span className="hidden truncate text-xs text-subdued sm:inline">· {t.loginUnknownHint}</span>}
+        </span>
+      </th>
+    </tr>
+  );
+}
+
+function IconMail() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden className="shrink-0 text-subdued">
+      <rect x="2.75" y="4.75" width="14.5" height="10.5" rx="1.75" />
+      <path d="m3.5 6 6.5 5 6.5-5" />
+    </svg>
+  );
 }
 
 /* ------------------------------------------------------------------ rows */

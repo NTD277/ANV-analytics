@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useTransition, type ReactNode } from "react";
 import { logout } from "@/app/actions";
 import { IconChevronDown, IconLogout } from "@/components/ui/icons";
+import { groupByAdmin, hasAdminEmails } from "@/lib/admin-groups";
 import { Popover } from "./filters";
 
 /**
@@ -71,23 +72,28 @@ export function SideNav({
   );
 }
 
-/** Top-bar store picker. Highlights the store in the current URL. */
+/** Top-bar store picker. Highlights the store in the current URL; stores grouped by the owner's login email. */
 export function StoreSwitcher({
   lang,
   stores,
   label,
   allLabel,
+  noEmailLabel,
 }: {
   lang: string;
-  stores: { id: string; name: string; domain: string }[];
+  stores: { id: string; name: string; domain: string; loginEmail: string | null }[];
   label: string;
   allLabel: string;
+  /** Heading of the stores without a login email. */
+  noEmailLabel: string;
 }) {
   const pathname = usePathname();
   const currentId = pathname.match(/^\/[a-z]{2}\/s\/([^/]+)/)?.[1];
   const current = stores.find((s) => s.id === currentId);
   // keep the same section when switching (orders → orders)
   const section = pathname.match(/^\/[a-z]{2}\/s\/[^/]+\/([^/]+)/)?.[1] ?? "orders";
+  const groups = groupByAdmin(stores, (s) => s.loginEmail);
+  const headed = hasAdminEmails(groups);
 
   return (
     <Popover
@@ -119,16 +125,31 @@ export function StoreSwitcher({
             {allLabel}
           </Link>
           <div className="my-1 border-t border-line" />
-          {stores.map((s) => (
-            <Link
-              key={s.id}
-              href={`/${lang}/s/${s.id}/${section}`}
-              onClick={close}
-              className={`flex flex-col rounded-lg px-2 py-1.5 hover:bg-surface-hover ${s.id === currentId ? "bg-surface-selected" : ""}`}
+          {groups.map((g) => (
+            <div
+              key={g.email?.toLowerCase() ?? ""}
+              role={headed ? "group" : undefined}
+              aria-label={headed ? (g.email ?? noEmailLabel) : undefined}
+              className="flex flex-col"
             >
-              <span className="truncate text-[13px] font-medium">{s.name}</span>
-              <span className="truncate text-xs text-subdued">{s.domain}</span>
-            </Link>
+              {headed ? (
+                <p aria-hidden className="truncate px-2 pt-2 pb-0.5 text-[11px] font-semibold text-subdued" title={g.email ?? undefined}>
+                  {g.email ?? noEmailLabel}
+                </p>
+              ) : null}
+              {g.items.map((s) => (
+                <Link
+                  key={s.id}
+                  href={`/${lang}/s/${s.id}/${section}`}
+                  onClick={close}
+                  aria-current={s.id === currentId ? "page" : undefined}
+                  className={`flex flex-col rounded-lg px-2 py-1.5 hover:bg-surface-hover ${s.id === currentId ? "bg-surface-selected" : ""}`}
+                >
+                  <span className="truncate text-[13px] font-medium">{s.name}</span>
+                  <span className="truncate text-xs text-subdued">{s.domain}</span>
+                </Link>
+              ))}
+            </div>
           ))}
         </div>
       )}

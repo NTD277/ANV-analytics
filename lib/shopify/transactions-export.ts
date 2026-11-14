@@ -1,5 +1,5 @@
 import "server-only";
-import { addDays, isValidYmd, tzOffsetMinutes, zonedDayStartISO } from "@/lib/date-range";
+import { addDays, isValidYmd, resolveRange, todayInZone, tzOffsetMinutes, zonedDayStartISO } from "@/lib/date-range";
 import {
   createAvailableOnIndex,
   EMPTY_SEARCH,
@@ -8,6 +8,8 @@ import {
   fetchPendingPayoutDates,
   fetchTxnPage,
   presentmentFor,
+  TXN_GROUP_KEYS,
+  TXN_PAYOUT_STATUSES,
   type BaseTxn,
   type Gql,
   type OrderTxnInfo,
@@ -243,18 +245,18 @@ export function exportPlan(req: ExportRequest): { search: TxnSearch; size: numbe
 /** Pages whose enrichment may run at the same time (the next page is fetched while they run). */
 const LOOKAHEAD = 3;
 
+/** One exported transaction: its balance-transaction id, ISO date and the EXPORT_COLUMNS cells. */
+export type ExportedRow = { id: string; date: string; cells: string[] };
+
 /**
- * Yields the CSV as text chunks: header (with BOM for Excel) first, then one chunk per page, in order.
+ * Yields the export one page of rows at a time, in the requested order.
  * Each 250-row page is enriched with: order transactions (card, presentment), payouts (payout date),
  * the pending payout-date estimates (fetched once), available-on dates (day searches shared across pages)
  * and REST checkout ids. Up to LOOKAHEAD pages are enriched concurrently while the next page is fetched.
  */
-export async function* exportTransactionsCsv(io: ExportIO, req: ExportRequest): AsyncGenerator<string, void, undefined> {
-  const excel = req.format === "excel";
-  const eol = excel ? "\r\n" : "\n";
+export async function* exportTransactionRows(io: ExportIO, req: ExportRequest): AsyncGenerator<ExportedRow[], void, undefined> {
   const plan = exportPlan(req);
   const now = io.now ?? Date.now;
-  yield (excel ? "\uFEFF" : "") + csvLine(EXPORT_COLUMNS, eol);
 
   const payoutCache = new Map<string, PayoutInfo | null>();
   let pendingPromise: Promise<Record<string, string>> | null = null;
@@ -268,8 +270,8 @@ export async function* exportTransactionsCsv(io: ExportIO, req: ExportRequest): 
     .join(" ");
   const availableIndex = plan.single ? null : createAvailableOnIndex(io.gql, req.timeZone, bounds || null);
 
-  const enrich = async (rows: BaseTxn[]): Promise<string> => {
-    if (!rows.length) return "";
+  const enrich = async (rows: BaseTxn[]): Promise<ExportedRow[]> => {
+    if (!rows.length) return [];
     const orderIds = rows.map((r) => r.order?.id).filter((x): x is string => Boolean(x));
     const [enriched, availableOn, checkouts] = await Promise.all([
       enrichTxnRows(io.gql, rows, {
@@ -283,7 +285,7 @@ export async function* exportTransactionsCsv(io: ExportIO, req: ExportRequest): 
       availableIndex ? availableIndex.resolve(rows) : fetchAvailableOnDates(io.gql, rows, req.timeZone),
       fetchCheckoutIds(io.rest, orderIds),
     ]);
-    return enriched.rows.map((r) => csvLine(exportCells(r, availableOn, checkouts, req.timeZone), eol)).join("");
+    return enriched.rows.map((r) => ({ id: r.id, date: r.date, cells: exportCells(r, availableOn, checkouts, req.timeZone) }));
   };
 
   type PageResult = Awaited<ReturnType<typeof fetchTxnPage>>;
@@ -291,7 +293,7 @@ export async function* exportTransactionsCsv(io: ExportIO, req: ExportRequest): 
     fetchTxnPage(io.gql, { search: plan.search, reverse: req.reverse, size: plan.size, after, before });
 
   let fetching: Promise<PageResult> | null = fetchPage(plan.after, plan.before);
-  const queue: Promise<string>[] = [];
+  const queue: Promise<ExportedRow[]>[] = [];
   let pages = 0;
   for (;;) {
     while (fetching && queue.length < LOOKAHEAD) {
@@ -313,6 +315,78 @@ export async function* exportTransactionsCsv(io: ExportIO, req: ExportRequest): 
       throw new ExportError("too_large", `Export stopped after ${pages} pages: it is too large to finish in time.`);
     }
   }
+}
+
+/** The CSV as text chunks: header (with BOM for Excel) first, then one chunk per page, in order. */
+export async function* exportTransactionsCsv(io: ExportIO, req: ExportRequest): AsyncGenerator<string, void, undefined> {
+  const excel = req.format === "excel";
+  const eol = excel ? "\r\n" : "\n";
+  yield (excel ? "﻿" : "") + csvLine(EXPORT_COLUMNS, eol);
+  for await (const rows of exportTransactionRows(io, req)) yield rows.map((r) => csvLine(r.cells, eol)).join("");
+}
+
+/* ------------------------------------------------------------------ request parsing (route handlers) */
+
+const CURSOR = /^[A-Za-z0-9+/=_-]{1,512}$/;
+
+/**
+ * Export request from URL params: scope=current|all|search|dates, format=excel|plain, the page filters
+ * (type, payout_status, range/from/to), dir=asc, after|before (current page), efrom/eto=YYYY-MM-DD
+ * (dates scope, shop timezone, inclusive). `span` = the dates the export covers, for the file name.
+ */
+export function parseExportParams(
+  sp: URLSearchParams,
+  opts: { timeZone: string; now: Date; pageSize: number },
+): { ok: true; request: ExportRequest; span: { from: string; to: string } | null } | { ok: false; message: string } {
+  const { timeZone, now } = opts;
+  const values = (k: string) => sp.getAll(k).flatMap((v) => v.split(",")).map((v) => v.trim().toLowerCase());
+  const pick = <T extends string>(k: string, allowed: readonly T[]) => allowed.filter((a) => values(k).includes(a.toLowerCase()));
+
+  const scopeParam = sp.get("scope") ?? "current";
+  const scope: ExportScope = (EXPORT_SCOPES as readonly string[]).includes(scopeParam) ? (scopeParam as ExportScope) : "current";
+  const today = todayInZone(timeZone, now);
+  const range = sp.get("range")
+    ? resolveRange(
+        { range: sp.get("range") ?? undefined, from: sp.get("from") ?? undefined, to: sp.get("to") ?? undefined },
+        timeZone,
+        now,
+        { range: "last_30_days", compare: "none" },
+      )
+    : null;
+  const search: TxnSearch = {
+    groups: pick("type", TXN_GROUP_KEYS),
+    payoutStatuses: pick("payout_status", TXN_PAYOUT_STATUSES),
+    from: range?.searchFrom ?? null,
+    toExclusive: range?.searchToExclusive ?? null,
+    payoutId: null,
+  };
+  const after = sp.get("after");
+  const before = sp.get("before");
+
+  let dates: ExportRequest["dates"] = null;
+  if (scope === "dates") {
+    const a = sp.get("efrom");
+    const b = sp.get("eto") ?? a;
+    if (!isValidYmd(a) || !isValidYmd(b)) return { ok: false, message: "efrom and eto must be dates (YYYY-MM-DD)." };
+    const lo = a <= b ? a : b;
+    const hi = a <= b ? b : a;
+    dates = { from: lo > today ? today : lo, to: hi > today ? today : hi };
+  }
+
+  const request: ExportRequest = {
+    scope,
+    format: sp.get("format") === "plain" ? "plain" : "excel",
+    search,
+    reverse: sp.get("dir") !== "asc",
+    after: after && CURSOR.test(after) ? after : null,
+    before: !after && before && CURSOR.test(before) ? before : null,
+    dates,
+    timeZone,
+    today,
+    pageSize: opts.pageSize,
+  };
+  const span = dates ?? (scope !== "all" && range ? { from: range.from, to: range.to } : null);
+  return { ok: true, request, span };
 }
 
 /** Download file name, e.g. payment_transactions_export_sol_2026-11-01_2026-11-13.csv */

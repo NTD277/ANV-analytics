@@ -299,6 +299,53 @@ export function formatRangeLabel(from: string, to: string, locale: Locale): stri
   return `${a} – ${formatCalendarDate(to, locale)}`;
 }
 
+/* ------------------------------------------------------------------ whole months ("YYYY-MM") */
+
+const YM = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
+/** First and last day of a calendar month, or null for a malformed "YYYY-MM". */
+export function monthBounds(ym: string): { from: string; to: string } | null {
+  const m = YM.exec(ym);
+  if (!m) return null;
+  const last = new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate();
+  return { from: `${ym}-01`, to: `${ym}-${String(last).padStart(2, "0")}` };
+}
+
+/**
+ * The calendar month a resolved range is, as "YYYY-MM": a whole past month, or the current month from its
+ * 1st up to today (the Month filter's own URL, "Month to date", "Last month", a custom range re-applied …).
+ */
+export function monthOfResolved(range: Pick<ResolvedRange, "from" | "to" | "today"> | null): string | null {
+  if (!range) return null;
+  const ym = range.from.slice(0, 7);
+  const b = monthBounds(ym);
+  if (!b || range.from !== b.from) return null;
+  if (range.to === b.to) return ym;
+  return ym === range.today.slice(0, 7) && range.to === range.today ? ym : null;
+}
+
+/** The `count` months up to and including today's month, newest first. */
+export function recentMonths(today: string, count: number): string[] {
+  let y = Number(today.slice(0, 4));
+  let m = Number(today.slice(5, 7));
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    out.push(`${y}-${String(m).padStart(2, "0")}`);
+    if (--m === 0) {
+      m = 12;
+      y--;
+    }
+  }
+  return out;
+}
+
+/** "November 2026" / "Tháng 11/2026". */
+export function formatMonthLabel(ym: string, locale: Locale): string {
+  const [y, m] = ym.split("-").map(Number);
+  if (locale === "vi") return `Tháng ${m}/${y}`;
+  return new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(y, m - 1, 1)));
+}
+
 /** Every calendar date in [from, to] (for zero-filling day series). */
 export function eachDay(from: string, to: string): string[] {
   const out: string[] = [];

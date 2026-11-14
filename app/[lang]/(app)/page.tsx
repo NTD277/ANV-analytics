@@ -3,10 +3,9 @@ import { Suspense } from "react";
 import { RefreshButton } from "@/components/client/refresh-button";
 import { PendingArea } from "@/components/client/url-state";
 import {
+  GroupedStoreRows,
   HomeRangeControl,
   HomeRangeControlSkeleton,
-  StoreRow,
-  StoreRowSkeleton,
   StoreTableHead,
   StoreTotals,
   type HomeRangeParams,
@@ -21,7 +20,8 @@ import { loadAppContext } from "@/lib/store-context";
 import { listStores, toPublicStore } from "@/lib/stores/repository";
 
 /**
- * Home: every configured store with its eligibility and a side-by-side KPI comparison.
+ * Home: every configured store with its eligibility and a side-by-side KPI comparison, grouped by the owner's
+ * Shopify login email (SHOPIFY_STORE_<KEY>_LOGIN_EMAIL).
  * URL: ?range=<preset>|custom&from=&to= &compare=<preset>  (default: today vs previous period)
  */
 
@@ -98,13 +98,7 @@ async function StoresView({ params, searchParams }: Pick<PageProps<"/[lang]">, "
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-[13px]" aria-label={t.tableLabel}>
               <StoreTableHead lang={lang} />
-              <tbody>
-                {stores.map((store) => (
-                  <Suspense key={store.id} fallback={<StoreRowSkeleton lang={lang} store={store} />}>
-                    <StoreRow lang={lang} store={store} rp={rp} />
-                  </Suspense>
-                ))}
-              </tbody>
+              <GroupedStoreRows lang={lang} stores={stores} rp={rp} />
               <Suspense fallback={null}>
                 <StoreTotals lang={lang} stores={stores} rp={rp} />
               </Suspense>

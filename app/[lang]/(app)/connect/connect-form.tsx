@@ -4,6 +4,7 @@ import { startTransition, useActionState, useId, useRef, useState, type FormEven
 import { CopyButton } from "@/components/stores/copy-button";
 import { IconAlert, IconCheck, IconX } from "@/components/ui/icons";
 import { Badge, Banner, buttonClass, Card, cx } from "@/components/ui/primitives";
+import { LOGIN_EMAIL_MAX } from "@/lib/admin-groups";
 import { fmt } from "@/lib/i18n/config";
 import type { ConnectLabels } from "@/lib/i18n/messages/stores";
 import { saveStore, testConnection, type PayPalCheck, type SaveState, type TestResult } from "./actions";
@@ -19,6 +20,7 @@ type Values = {
   clientId: string;
   clientSecret: string;
   label: string;
+  loginEmail: string;
   paypalClientId: string;
   paypalSecret: string;
   paypalSandbox: boolean;
@@ -31,6 +33,7 @@ const EMPTY: Values = {
   clientId: "",
   clientSecret: "",
   label: "",
+  loginEmail: "",
   paypalClientId: "",
   paypalSecret: "",
   paypalSandbox: false,
@@ -43,6 +46,7 @@ function trimmed(v: Values): Values {
     clientId: v.clientId.trim(),
     clientSecret: v.clientSecret.trim(),
     label: v.label.trim(),
+    loginEmail: v.loginEmail.trim(),
     paypalClientId: v.paypalClientId.trim(),
     paypalSecret: v.paypalSecret.trim(),
   };
@@ -70,6 +74,7 @@ function envBlock(key: string, domain: string, raw: Values, mask: boolean): stri
   const secret = (s: string) => (mask ? maskSecret(s) : envValue(s));
   const lines = [`${p}DOMAIN=${domain}`, `${p}CLIENT_ID=${envValue(v.clientId)}`, `${p}CLIENT_SECRET=${secret(v.clientSecret)}`];
   if (v.label) lines.push(`${p}LABEL=${envValue(v.label)}`);
+  if (v.loginEmail) lines.push(`${p}LOGIN_EMAIL=${envValue(v.loginEmail)}`);
   if (v.paypalClientId && v.paypalSecret) {
     lines.push(`${p}PAYPAL_CLIENT_ID=${envValue(v.paypalClientId)}`, `${p}PAYPAL_CLIENT_SECRET=${secret(v.paypalSecret)}`);
     if (v.paypalSandbox) lines.push(`${p}PAYPAL_SANDBOX=1`);
@@ -211,11 +216,16 @@ function PayPalLines({ t, paypal }: { t: ConnectLabels; paypal: PayPalCheck }) {
 export function ConnectForm({
   lang,
   initialDomain,
+  initialLabel = "",
+  initialLoginEmail = "",
   canWrite,
   t,
 }: {
   lang: string;
   initialDomain: string;
+  /** Display name and login email of the store being re-entered (from ?domain=), so saving keeps them. */
+  initialLabel?: string;
+  initialLoginEmail?: string;
   canWrite: boolean;
   t: ConnectLabels;
 }) {
@@ -225,12 +235,13 @@ export function ConnectForm({
     clientId: `${uid}-client-id`,
     clientSecret: `${uid}-client-secret`,
     label: `${uid}-label`,
+    loginEmail: `${uid}-login-email`,
     ppId: `${uid}-pp-id`,
     ppSecret: `${uid}-pp-secret`,
     ppSandbox: `${uid}-pp-sandbox`,
   };
   const formRef = useRef<HTMLFormElement>(null);
-  const [values, setValues] = useState<Values>({ ...EMPTY, domain: initialDomain });
+  const [values, setValues] = useState<Values>({ ...EMPTY, domain: initialDomain, label: initialLabel, loginEmail: initialLoginEmail });
   const set = <K extends keyof Values>(k: K, v: Values[K]) => setValues((prev) => ({ ...prev, [k]: v }));
   const [paypalOpen, setPaypalOpen] = useState(false);
 
@@ -256,7 +267,7 @@ export function ConnectForm({
 
   const result = testState?.result ?? null;
   const invalidField = result?.kind === "invalid" ? result.field : null;
-  const errorFor = (f: "domain" | "clientId" | "clientSecret" | "paypal") =>
+  const errorFor = (f: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypal") =>
     result?.kind === "invalid" && result.field === f ? result.message : null;
 
   return (
@@ -328,6 +339,32 @@ export function ConnectForm({
               autoComplete="off"
               aria-describedby={describedBy(ids.label, true, false)}
               className={inputClass()}
+            />
+          </Field>
+          <Field
+            id={ids.loginEmail}
+            label={
+              <>
+                {t.loginEmail} <span className="font-normal text-subdued">({t.optional})</span>
+              </>
+            }
+            help={t.loginEmailHelp}
+            error={errorFor("loginEmail")}
+            className="sm:col-span-2"
+          >
+            <input
+              id={ids.loginEmail}
+              name="loginEmail"
+              type="email"
+              value={values.loginEmail}
+              onChange={(e) => set("loginEmail", e.target.value)}
+              maxLength={LOGIN_EMAIL_MAX}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              aria-invalid={invalidField === "loginEmail" || undefined}
+              aria-describedby={describedBy(ids.loginEmail, true, invalidField === "loginEmail")}
+              className={inputClass(invalidField === "loginEmail")}
             />
           </Field>
         </div>

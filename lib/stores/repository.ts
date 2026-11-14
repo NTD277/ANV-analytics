@@ -1,6 +1,7 @@
 import "server-only";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { normalizeLoginEmail } from "@/lib/admin-groups";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { demoStoreConfig } from "@/lib/shopify/demo";
 
@@ -24,9 +25,16 @@ export type StoreConfig = {
   domain: string;
   /** Optional display label (falls back to the shop name from Shopify). */
   label?: string;
+  /**
+   * Login email of the store owner's Shopify account (LOGIN_EMAIL): the stores are grouped by it. Configured,
+   * because Shopify only exposes it (shop.accountOwner + read_users) to apps on Plus / Advanced stores.
+   */
+  loginEmail?: string;
   clientId: string;
   clientSecret: string;
   paypal?: PayPalCredentials;
+  /** Google Sheets destination of the transactions "Export to Sheets" (env stores only); monthly=false opts out of the daily cron. */
+  sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
   source: "env" | "file";
   createdAt: string;
 };
@@ -36,6 +44,7 @@ export type PublicStore = {
   id: string;
   domain: string;
   label?: string;
+  loginEmail?: string;
   clientIdTail: string;
   hasPayPal: boolean;
   paypalSandbox: boolean;
@@ -48,6 +57,7 @@ export function toPublicStore(s: StoreConfig): PublicStore {
     id: s.id,
     domain: s.domain,
     label: s.label,
+    loginEmail: s.loginEmail,
     clientIdTail: s.clientId.slice(-6),
     hasPayPal: Boolean(s.paypal),
     paypalSandbox: Boolean(s.paypal?.sandbox),
@@ -60,6 +70,7 @@ type FileStore = {
   id: string;
   domain: string;
   label?: string;
+  loginEmail?: string;
   clientId: string;
   clientSecretEnc: string;
   paypal?: { clientId: string; clientSecretEnc: string; sandbox: boolean };
@@ -139,6 +150,7 @@ async function readFileStores(): Promise<StoreConfig[]> {
       id: s.id,
       domain: s.domain,
       label: s.label,
+      loginEmail: normalizeLoginEmail(s.loginEmail) ?? undefined,
       clientId: s.clientId,
       clientSecret,
       paypal,
@@ -153,9 +165,13 @@ async function readFileStores(): Promise<StoreConfig[]> {
 type EnvStore = {
   domain: string;
   label?: string;
+  /** Login email of the store owner's Shopify account (groups the stores). */
+  loginEmail?: string;
   clientId: string;
   clientSecret: string;
   paypal?: { clientId: string; clientSecret: string; sandbox?: boolean };
+  /** Spreadsheet ID or URL + tab name for "Export to Sheets". */
+  sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
 };
 
 let envCache: { raw: string; stores: StoreConfig[] } | null = null;
@@ -163,8 +179,9 @@ let envCache: { raw: string; stores: StoreConfig[] } | null = null;
 /**
  * Per-store variables (recommended on Vercel — one value per field, secrets can be "Sensitive"):
  *   SHOPIFY_STORE_<KEY>_DOMAIN, SHOPIFY_STORE_<KEY>_CLIENT_ID, SHOPIFY_STORE_<KEY>_CLIENT_SECRET
- *   optional: SHOPIFY_STORE_<KEY>_LABEL, SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID,
- *             SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_SECRET, SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX=1
+ *   optional: SHOPIFY_STORE_<KEY>_LABEL, SHOPIFY_STORE_<KEY>_LOGIN_EMAIL, SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID,
+ *             SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_SECRET, SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX=1,
+ *             SHOPIFY_STORE_<KEY>_SHEET_ID, SHOPIFY_STORE_<KEY>_SHEET_TAB (Google Sheets export)
  * Legacy/alternative: SHOPIFY_STORES = JSON array of EnvStore.
  */
 function collectPrefixedEnvStores(): EnvStore[] {
@@ -177,6 +194,7 @@ function collectPrefixedEnvStores(): EnvStore[] {
     out.push({
       domain: value.trim(),
       label: env("LABEL"),
+      loginEmail: env("LOGIN_EMAIL"),
       clientId: env("CLIENT_ID") ?? "",
       clientSecret: env("CLIENT_SECRET") ?? "",
       paypal:
@@ -186,6 +204,10 @@ function collectPrefixedEnvStores(): EnvStore[] {
               clientSecret: env("PAYPAL_CLIENT_SECRET")!,
               sandbox: env("PAYPAL_SANDBOX") === "1" || env("PAYPAL_SANDBOX") === "true",
             }
+          : undefined,
+      sheet:
+        env("SHEET_ID") || env("SHEET_TAB") || env("SHEET_MONTHLY")
+          ? { spreadsheet: env("SHEET_ID"), tab: env("SHEET_TAB"), monthly: !/^(0|false|off|no)$/i.test(env("SHEET_MONTHLY") ?? "") }
           : undefined,
     });
   }
@@ -213,15 +235,19 @@ function readEnvStores(): StoreConfig[] {
       continue;
     }
     if (stores.some((x) => x.domain === domain)) continue;
+    const loginEmail = normalizeLoginEmail(s.loginEmail);
+    if (s.loginEmail && !loginEmail) console.error(`[stores] ${domain}: LOGIN_EMAIL isn't an email address — ignoring it`);
     stores.push({
       id: storeIdFromDomain(domain),
       domain,
       label: s.label,
+      loginEmail: loginEmail ?? undefined,
       clientId: s.clientId,
       clientSecret: s.clientSecret,
       paypal: s.paypal?.clientId && s.paypal.clientSecret
         ? { clientId: s.paypal.clientId, clientSecret: s.paypal.clientSecret, sandbox: Boolean(s.paypal.sandbox) }
         : undefined,
+      sheet: s.sheet ? { spreadsheet: s.sheet.spreadsheet, tab: s.sheet.tab, monthly: s.sheet.monthly } : undefined,
       source: "env",
       createdAt: "1970-01-01T00:00:00.000Z",
     });
@@ -269,6 +295,8 @@ async function writeFileStores(mutate: (stores: FileStore[]) => FileStore[]): Pr
 export type UpsertStoreInput = {
   domain: string;
   label?: string;
+  /** Empty = none. */
+  loginEmail?: string;
   clientId: string;
   /** Empty string on edit = keep the existing secret. */
   clientSecret: string;
@@ -302,6 +330,7 @@ export async function upsertStore(input: UpsertStoreInput): Promise<StoreConfig>
       id,
       domain,
       label: input.label?.trim() || undefined,
+      loginEmail: normalizeLoginEmail(input.loginEmail) ?? undefined,
       clientId: input.clientId.trim(),
       clientSecretEnc,
       paypal,
