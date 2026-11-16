@@ -107,6 +107,8 @@ export type MonthSyncResult = SyncResult & { month: string; total: number; span:
 
 export type MonthSyncArgs = {
   io: ExportIO;
+  /** The store's id (PayPal reads by store, not through `io`). */
+  storeId: string;
   account: Parameters<typeof sheetsClient>[0];
   spreadsheetId: string;
   /** Base tab name: the store's label. */

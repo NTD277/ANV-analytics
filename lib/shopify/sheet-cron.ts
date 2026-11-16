@@ -36,8 +36,6 @@ type MonthOutcome =
   | { month: string; error: string };
 type StoreOutcome = { store: string; skipped?: string; months?: MonthOutcome[] };
 
-const OPT_OUT: Record<SheetDataset, string> = { transactions: "SHEET_MONTHLY=0", orders: "ORDERS_SHEET_MONTHLY=0" };
-
 async function runStore(
   dataset: SheetDataset,
   store: StoreConfig,
@@ -47,11 +45,10 @@ async function runStore(
   writeDeadline: number,
 ): Promise<StoreOutcome> {
   const d = DATASETS[dataset];
-  const optedOut = dataset === "orders" ? store.ordersSheet?.monthly === false : store.sheet?.monthly === false;
-  if (optedOut) return { store: store.id, skipped: `monthly export turned off (${OPT_OUT[dataset]})` };
+  if (d.optedOut(store)) return { store: store.id, skipped: `monthly export turned off (${d.optOutVar}=0)` };
   const status = await getStoreStatus(store.id);
   if (!status.ok) return { store: store.id, skipped: `store not ready (${status.code})` };
-  const blocked = d.blocked(status);
+  const blocked = d.blocked(status, store);
   if (blocked) return { store: store.id, skipped: blocked.message };
   const setup = sheetSetupFor(store, status.shop.name, dataset);
   if (!setup.ok) return { store: store.id, skipped: `Google Sheets not configured (${setup.problems.join(", ")})` };
@@ -69,6 +66,7 @@ async function runStore(
     try {
       const r = await d.syncMonth({
         io: { gql, rest, deadline },
+        storeId: store.id,
         account: setup.account,
         spreadsheetId: setup.spreadsheetId,
         base: setup.tab,

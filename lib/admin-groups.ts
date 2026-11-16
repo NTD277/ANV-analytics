@@ -28,12 +28,15 @@ export function hasAdminEmails(groups: AdminGroup<unknown>[]): boolean {
 }
 
 /** Max length of an email address (RFC 5321 path limit). */
-export const LOGIN_EMAIL_MAX = 254;
+export const EMAIL_MAX = 254;
 
-/** Trimmed login email, or null when empty or not shaped like an email (one "@", a dot in the domain, no spaces). */
-export function normalizeLoginEmail(value: unknown): string | null {
+/**
+ * Trimmed email (the Shopify login email, the PayPal account email), or null when empty or not shaped like
+ * an email (one "@", a dot in the domain, no spaces).
+ */
+export function normalizeEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const v = value.trim();
-  if (!v || v.length > LOGIN_EMAIL_MAX) return null;
+  if (!v || v.length > EMAIL_MAX) return null;
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? v : null;
 }

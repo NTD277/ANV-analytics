@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ClearFilters, FilterPill } from "@/components/client/filters";
-import { pageNumber, pickMany, type SP } from "@/components/payouts/params";
+import { one, pageNumber, pickMany, type SP } from "@/components/payouts/params";
 import { Money, PaypalErrorBanner, totalsByCurrency } from "@/components/payouts/ui";
 import { CursorPagination, hrefWith } from "@/components/ui/nav";
 import { Badge, Banner, Card, cx, EmptyState, Table, Td, Th, type BadgeTone } from "@/components/ui/primitives";
@@ -8,12 +8,14 @@ import type { ResolvedRange } from "@/lib/date-range";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
-import { paypalEventLabels, paypalMessages } from "@/lib/i18n/messages/paypal";
-import { EVENT_GROUPS, type EventGroup } from "@/lib/paypal/events";
+import { paypalMessages } from "@/lib/i18n/messages/paypal";
+import { getStorePaypalActivity, listStorePaypalPayments, ordersSince, ownTransactions, parsePaypalView } from "@/lib/paypal/attribution";
+import { EVENT_GROUPS } from "@/lib/paypal/events";
+import { eventLabel } from "@/lib/paypal/labels";
 import { getPaypalBalances, getPaypalTransactions, MAX_PAYPAL_ROWS, type PaypalTxn } from "@/lib/paypal/reporting";
 import { findOrdersByPaymentIds, isPaymentIdLike } from "@/lib/shopify/paypal-orders";
 import type { StoreContext } from "@/lib/store-context";
-import { normalizeShopDomain } from "@/lib/stores/repository";
+import { listStores, normalizeShopDomain } from "@/lib/stores/repository";
 
 /** Section (b): the PayPal account itself, through PayPal's Reporting API (Transaction Search + Balances). */
 
@@ -21,18 +23,11 @@ const PAGE_SIZE = 50;
 
 const PP_STATUS_TONE: Record<string, BadgeTone> = { S: "success", P: "attention", D: "critical", V: "warning" };
 
-export function eventLabel(code: string, group: EventGroup, lang: Locale): string {
-  const known = (paypalEventLabels[lang] as Record<string, string>)[code];
-  if (known) return known;
-  const g = (paypalMessages[lang] as Record<string, string>)[`ev_${group}`];
-  return code ? `${g} (${code})` : g;
-}
-
 /* ------------------------------------------------------------------ balances */
 
 export async function PaypalBalancesCard({ ctx }: { ctx: StoreContext }) {
   const t = paypalMessages[ctx.lang];
-  const res = await getPaypalBalances(ctx.storeId);
+  const res = await getPaypalBalances(ctx.store.paypalSource);
   if (!res.ok) {
     return (
       <Card title={t.balances} padded={false}>
@@ -40,9 +35,12 @@ export async function PaypalBalancesCard({ ctx }: { ctx: StoreContext }) {
       </Card>
     );
   }
-  const { balances, asOf } = res.data;
+  const { asOf } = res.data;
+  // currencies the account holds nothing in (0.00 AU$, 0.00 €, …) are left out; the primary one always shows
+  const balances = res.data.balances.filter((b) => b.primary || b.total !== 0 || b.available !== 0 || b.withheld !== 0);
+  const shared = ctx.store.paypalSharedWith;
   return (
-    <Card title={t.balances}>
+    <Card title={shared ? fmt(t.balancesShared, { count: shared.length }) : t.balances}>
       {balances.length ? (
         <ul className="flex flex-col gap-3">
           {balances.map((b) => (
@@ -68,9 +66,10 @@ export async function PaypalBalancesCard({ ctx }: { ctx: StoreContext }) {
 
 /* ------------------------------------------------------------------ withdrawals to bank (PayPal "payouts") */
 
+/** Account-level: on a shared account it shows in the "whole account" view only (no store owns a withdrawal). */
 export async function PaypalWithdrawalsCard({ ctx, range }: { ctx: StoreContext; range: ResolvedRange }) {
   const t = paypalMessages[ctx.lang];
-  const res = await getPaypalTransactions(ctx.storeId, range.from, range.to, ctx.timeZone);
+  const res = await getPaypalTransactions(ctx.store.paypalSource, range.from, range.to, ctx.timeZone);
   if (!res.ok) return null; // the activity card below explains the error
   const withdrawals = res.data.rows.filter((r) => r.group === "withdrawal" && r.status !== "D");
   const totals = totalsByCurrency(withdrawals, (r) => ({ amount: -r.gross, fee: -r.fee, net: -r.net }));
@@ -104,7 +103,8 @@ export async function PaypalWithdrawalsCard({ ctx, range }: { ctx: StoreContext;
 export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp: SP; range: ResolvedRange }) {
   const t = paypalMessages[ctx.lang];
   const c = common[ctx.lang];
-  const res = await getPaypalTransactions(ctx.storeId, range.from, range.to, ctx.timeZone);
+  // a shared PayPal account: only this store's transactions unless ?view=account
+  const res = await getStorePaypalActivity(ctx.storeId, range.from, range.to, ctx.timeZone, parsePaypalView(one(sp.view)));
   if (!res.ok) {
     return (
       <Card padded={false}>
@@ -120,9 +120,12 @@ export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp
   const pageRows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   // PayPal invoice id = Shopify payment id (Express Checkout) → link the Shopify order when it matches.
-  const ids = [...new Set(pageRows.map((r) => r.invoiceId).filter(isPaymentIdLike))].sort();
-  const matches = ids.length ? await findOrdersByPaymentIds(ctx.storeId, ids) : null;
-  const orderByInvoice = matches?.ok ? matches.data : {};
+  let orderByInvoice: Record<string, { id: string; name: string }> = res.data.orders ?? {};
+  if (!res.data.orders) {
+    const ids = [...new Set(pageRows.map((r) => r.invoiceId).filter(isPaymentIdLike))].sort();
+    const matches = ids.length ? await findOrdersByPaymentIds(ctx.storeId, ids) : null;
+    orderByInvoice = matches?.ok ? matches.data : {};
+  }
 
   const path = `${ctx.base}/paypal`;
   const pageHref = (p: number) => hrefWith(path, sp, { page: p > 1 ? String(p) : null });
@@ -169,6 +172,123 @@ export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp
         ) : null}
       </Card>
     </>
+  );
+}
+
+/* ------------------------------------------------------------------ shared account: money per store */
+
+type SplitRow = {
+  id: string;
+  name: string;
+  currency: string;
+  payments: number;
+  paid: number;
+  fees: number;
+  refunds: number;
+  held: number;
+  net: number;
+};
+
+/**
+ * One PayPal account used by several stores: each store's share of the selected dates — its transactions are those
+ * whose invoice ID is one of its PayPal orders' payment IDs. Transactions of no store (withdrawals, conversions,
+ * payments from elsewhere) are left out.
+ */
+export async function PaypalStoreSplit({ ctx, sp, range }: { ctx: StoreContext; sp: SP; range: ResolvedRange }) {
+  const t = paypalMessages[ctx.lang];
+  const shared = ctx.store.paypalSharedWith;
+  if (!shared) return null;
+  const [res, stores] = await Promise.all([
+    getPaypalTransactions(ctx.store.paypalSource, range.from, range.to, ctx.timeZone),
+    listStores(),
+  ]);
+  if (!res.ok) return null; // the activity card explains the error
+  const since = ordersSince(range.from);
+  const perStore = await Promise.all(
+    shared.map(async (id) => ({ id, own: await listStorePaypalPayments(id, since) })),
+  );
+  const rows: SplitRow[] = [];
+  const failed: string[] = [];
+  for (const { id, own } of perStore) {
+    const name = stores.find((s) => s.id === id)?.label ?? id;
+    if (!own.ok) {
+      failed.push(name);
+      continue;
+    }
+    const mine = ownTransactions(res.data.rows, own.data.payments).filter((r) => r.status !== "D");
+    const currencies = [...new Set(mine.map((r) => r.currency))].sort();
+    for (const currency of currencies.length ? currencies : [""]) {
+      const x = mine.filter((r) => r.currency === currency);
+      const sum = (pick: (r: PaypalTxn) => number, only?: (r: PaypalTxn) => boolean) =>
+        Math.round(x.filter((r) => !only || only(r)).reduce((n, r) => n + pick(r), 0) * 100) / 100;
+      rows.push({
+        id,
+        name,
+        currency,
+        payments: x.filter((r) => r.group === "payment").length,
+        paid: sum((r) => r.gross, (r) => r.group === "payment"),
+        fees: sum((r) => r.fee),
+        refunds: sum((r) => r.gross, (r) => r.group === "refund"),
+        held: sum((r) => r.net, (r) => r.group === "hold"),
+        net: sum((r) => r.net),
+      });
+    }
+  }
+  rows.sort((a, b) => b.net - a.net || a.name.localeCompare(b.name));
+  const money = (v: number, currency: string, opts?: { muted?: boolean; strong?: boolean }) =>
+    currency ? <Money value={v} currency={currency} lang={ctx.lang} {...opts} /> : <span className="text-faint">—</span>;
+  return (
+    <Card title={t.splitTitle} padded={false}>
+      <p className="px-4 pt-1 text-xs text-subdued">{t.splitHint}</p>
+      <div className="mt-3">
+        <Table>
+          <thead>
+            <tr>
+              <Th>{t.splitStore}</Th>
+              <Th align="right">{t.splitPayments}</Th>
+              <Th align="right">{t.gross}</Th>
+              <Th align="right">{t.fee}</Th>
+              <Th align="right">{t.ev_refund}</Th>
+              <Th align="right">{t.splitHeld}</Th>
+              <Th align="right">{t.net}</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const current = r.id === ctx.storeId;
+              return (
+                <tr
+                  key={`${r.id}-${r.currency}`}
+                  className={cx("[&:last-child>td]:border-b-0", current && "bg-badge-info/40")}
+                  aria-current={current ? "true" : undefined}
+                >
+                  <Td>
+                    <Link
+                      href={hrefWith(`/${ctx.lang}/s/${r.id}/paypal`, sp, { page: null, view: null })}
+                      className={cx("hover:underline", current ? "font-semibold text-ink" : "text-accent")}
+                    >
+                      {r.name}
+                    </Link>
+                    {r.currency && rows.some((x) => x.currency !== r.currency) ? (
+                      <span className="ml-1 text-xs text-subdued">{r.currency}</span>
+                    ) : null}
+                  </Td>
+                  <Td align="right">{formatNumber(r.payments, ctx.lang)}</Td>
+                  <Td align="right">{money(r.paid, r.currency)}</Td>
+                  <Td align="right">{money(r.fees, r.currency, { muted: true })}</Td>
+                  <Td align="right">{money(r.refunds, r.currency)}</Td>
+                  <Td align="right">{money(r.held, r.currency)}</Td>
+                  <Td align="right">{money(r.net, r.currency, { strong: true })}</Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Table>
+      </div>
+      {failed.length ? (
+        <p className="px-4 py-3 text-xs text-negative">{fmt(t.splitFailed, { stores: failed.join(", ") })}</p>
+      ) : null}
+    </Card>
   );
 }
 
@@ -337,7 +457,8 @@ export function PaypalSetupCard({ ctx }: { ctx: StoreContext }) {
           <li>
             {t.setupStep5}
             <pre className="mt-1.5 overflow-x-auto rounded-lg bg-surface-muted p-3 font-mono text-xs leading-5 text-ink">
-              {`${prefix}PAYPAL_CLIENT_ID=…\n${prefix}PAYPAL_CLIENT_SECRET=…\n# ${prefix}PAYPAL_SANDBOX=1`}
+              {`${prefix}PAYPAL_CLIENT_ID=…\n${prefix}PAYPAL_CLIENT_SECRET=…\n# ${prefix}PAYPAL_SANDBOX=1` +
+                (ctx.store.paypalEmail ? "" : `\n# ${prefix}PAYPAL_EMAIL=…`)}
             </pre>
           </li>
         </ol>

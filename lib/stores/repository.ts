@@ -1,7 +1,7 @@
 import "server-only";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { normalizeLoginEmail } from "@/lib/admin-groups";
+import { normalizeEmail } from "@/lib/admin-groups";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { demoStoreConfig } from "@/lib/shopify/demo";
 
@@ -30,16 +30,32 @@ export type StoreConfig = {
    * because Shopify only exposes it (shop.accountOwner + read_users) to apps on Plus / Advanced stores.
    */
   loginEmail?: string;
+  /**
+   * Email of the PayPal account the store's PayPal payments and payouts go to (PAYPAL_EMAIL). Often not the
+   * Shopify login email; configured, because PayPal's REST API doesn't return the account's own email.
+   */
+  paypalEmail?: string;
   clientId: string;
   clientSecret: string;
+  /** PayPal REST credentials: the store's own, or those of another store using the same PayPal account. */
   paypal?: PayPalCredentials;
+  /** Set when this store shares its PayPal account with other configured stores (see linkPaypalAccounts). */
+  paypalAccount?: PaypalAccount;
   /** Google Sheets destination of the transactions "Export to Sheets" (env stores only); monthly=false opts out of the daily cron. */
   sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
   /** Google Sheets destination of the Orders export (env stores only); monthly=false opts out of the daily cron. */
   ordersSheet?: { spreadsheet?: string; monthly?: boolean };
+  /** Google Sheets destination of the PayPal export (env stores only); monthly=false opts out of the daily cron. */
+  paypalSheet?: { spreadsheet?: string; monthly?: boolean };
   source: "env" | "file";
   createdAt: string;
 };
+
+/**
+ * One PayPal account used by several stores (same PAYPAL_EMAIL, or the same PayPal client ID). `lead` = the store
+ * whose credentials read the account, so every store of the group shares one PayPal read (and its cache).
+ */
+export type PaypalAccount = { lead: string; stores: string[] };
 
 /** Safe-to-render subset (no secrets). */
 export type PublicStore = {
@@ -47,9 +63,14 @@ export type PublicStore = {
   domain: string;
   label?: string;
   loginEmail?: string;
+  paypalEmail?: string;
   clientIdTail: string;
   hasPayPal: boolean;
   paypalSandbox: boolean;
+  /** Ids of the stores sharing this store's PayPal account (itself included); null = not shared. */
+  paypalSharedWith: string[] | null;
+  /** The store whose credentials read this store's PayPal account (itself unless shared). */
+  paypalSource: string;
   source: "env" | "file";
   createdAt: string;
 };
@@ -60,12 +81,40 @@ export function toPublicStore(s: StoreConfig): PublicStore {
     domain: s.domain,
     label: s.label,
     loginEmail: s.loginEmail,
+    paypalEmail: s.paypalEmail,
     clientIdTail: s.clientId.slice(-6),
     hasPayPal: Boolean(s.paypal),
     paypalSandbox: Boolean(s.paypal?.sandbox),
+    paypalSharedWith: s.paypalAccount?.stores ?? null,
+    paypalSource: s.paypalAccount?.lead ?? s.id,
     source: s.source,
     createdAt: s.createdAt,
   };
+}
+
+/**
+ * Stores using the same PayPal account: the same PAYPAL_EMAIL (case-insensitive), or the same PayPal client ID
+ * (a store that only has the credentials joins the email of a store that has both). Within a group, a store
+ * without credentials uses those of the group's lead (the first store, by id, that has them).
+ */
+export function linkPaypalAccounts(stores: StoreConfig[]): StoreConfig[] {
+  const emailOfClient = new Map<string, string>();
+  for (const s of stores) if (s.paypal && s.paypalEmail) emailOfClient.set(s.paypal.clientId, s.paypalEmail.toLowerCase());
+  const keyOf = (s: StoreConfig) =>
+    s.paypalEmail?.toLowerCase() ?? (s.paypal ? (emailOfClient.get(s.paypal.clientId) ?? `client:${s.paypal.clientId}`) : null);
+  const groups = new Map<string, StoreConfig[]>();
+  for (const s of stores) {
+    const key = keyOf(s);
+    if (key) groups.set(key, [...(groups.get(key) ?? []), s]);
+  }
+  return stores.map((s) => {
+    const key = keyOf(s);
+    const group = key ? (groups.get(key) ?? []) : [];
+    if (group.length < 2) return s;
+    const lead = group.filter((g) => g.paypal).sort((a, b) => a.id.localeCompare(b.id))[0];
+    if (!lead?.paypal) return s; // nobody in the group can read the account
+    return { ...s, paypal: s.paypal ?? lead.paypal, paypalAccount: { lead: lead.id, stores: group.map((g) => g.id).sort() } };
+  });
 }
 
 type FileStore = {
@@ -73,6 +122,7 @@ type FileStore = {
   domain: string;
   label?: string;
   loginEmail?: string;
+  paypalEmail?: string;
   clientId: string;
   clientSecretEnc: string;
   paypal?: { clientId: string; clientSecretEnc: string; sandbox: boolean };
@@ -152,7 +202,8 @@ async function readFileStores(): Promise<StoreConfig[]> {
       id: s.id,
       domain: s.domain,
       label: s.label,
-      loginEmail: normalizeLoginEmail(s.loginEmail) ?? undefined,
+      loginEmail: normalizeEmail(s.loginEmail) ?? undefined,
+      paypalEmail: normalizeEmail(s.paypalEmail) ?? undefined,
       clientId: s.clientId,
       clientSecret,
       paypal,
@@ -169,6 +220,8 @@ type EnvStore = {
   label?: string;
   /** Login email of the store owner's Shopify account (groups the stores). */
   loginEmail?: string;
+  /** Email of the PayPal account that receives the store's PayPal payments / payouts. */
+  paypalEmail?: string;
   clientId: string;
   clientSecret: string;
   paypal?: { clientId: string; clientSecret: string; sandbox?: boolean };
@@ -176,6 +229,8 @@ type EnvStore = {
   sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
   /** Spreadsheet ID or URL for the Orders export (default GOOGLE_ORDERS_SHEET_ID). */
   ordersSheet?: { spreadsheet?: string; monthly?: boolean };
+  /** Spreadsheet ID or URL for the PayPal export (default GOOGLE_PAYPAL_SHEET_ID). */
+  paypalSheet?: { spreadsheet?: string; monthly?: boolean };
 };
 
 let envCache: { raw: string; stores: StoreConfig[] } | null = null;
@@ -183,10 +238,12 @@ let envCache: { raw: string; stores: StoreConfig[] } | null = null;
 /**
  * Per-store variables (recommended on Vercel — one value per field, secrets can be "Sensitive"):
  *   SHOPIFY_STORE_<KEY>_DOMAIN, SHOPIFY_STORE_<KEY>_CLIENT_ID, SHOPIFY_STORE_<KEY>_CLIENT_SECRET
- *   optional: SHOPIFY_STORE_<KEY>_LABEL, SHOPIFY_STORE_<KEY>_LOGIN_EMAIL, SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID,
+ *   optional: SHOPIFY_STORE_<KEY>_LABEL, SHOPIFY_STORE_<KEY>_LOGIN_EMAIL, SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL,
+ *             SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID,
  *             SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_SECRET, SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX=1,
  *             SHOPIFY_STORE_<KEY>_SHEET_ID, SHOPIFY_STORE_<KEY>_SHEET_TAB, SHOPIFY_STORE_<KEY>_SHEET_MONTHLY (Google Sheets export)
  *             SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID, SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY (Orders → Google Sheets)
+ *             SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID, SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY (PayPal → Google Sheets)
  * Legacy/alternative: SHOPIFY_STORES = JSON array of EnvStore.
  */
 function collectPrefixedEnvStores(): EnvStore[] {
@@ -200,6 +257,7 @@ function collectPrefixedEnvStores(): EnvStore[] {
       domain: value.trim(),
       label: env("LABEL"),
       loginEmail: env("LOGIN_EMAIL"),
+      paypalEmail: env("PAYPAL_EMAIL"),
       clientId: env("CLIENT_ID") ?? "",
       clientSecret: env("CLIENT_SECRET") ?? "",
       paypal:
@@ -217,6 +275,10 @@ function collectPrefixedEnvStores(): EnvStore[] {
       ordersSheet:
         env("ORDERS_SHEET_ID") || env("ORDERS_SHEET_MONTHLY")
           ? { spreadsheet: env("ORDERS_SHEET_ID"), monthly: !/^(0|false|off|no)$/i.test(env("ORDERS_SHEET_MONTHLY") ?? "") }
+          : undefined,
+      paypalSheet:
+        env("PAYPAL_SHEET_ID") || env("PAYPAL_SHEET_MONTHLY")
+          ? { spreadsheet: env("PAYPAL_SHEET_ID"), monthly: !/^(0|false|off|no)$/i.test(env("PAYPAL_SHEET_MONTHLY") ?? "") }
           : undefined,
     });
   }
@@ -244,13 +306,16 @@ function readEnvStores(): StoreConfig[] {
       continue;
     }
     if (stores.some((x) => x.domain === domain)) continue;
-    const loginEmail = normalizeLoginEmail(s.loginEmail);
+    const loginEmail = normalizeEmail(s.loginEmail);
     if (s.loginEmail && !loginEmail) console.error(`[stores] ${domain}: LOGIN_EMAIL isn't an email address — ignoring it`);
+    const paypalEmail = normalizeEmail(s.paypalEmail);
+    if (s.paypalEmail && !paypalEmail) console.error(`[stores] ${domain}: PAYPAL_EMAIL isn't an email address — ignoring it`);
     stores.push({
       id: storeIdFromDomain(domain),
       domain,
       label: s.label,
       loginEmail: loginEmail ?? undefined,
+      paypalEmail: paypalEmail ?? undefined,
       clientId: s.clientId,
       clientSecret: s.clientSecret,
       paypal: s.paypal?.clientId && s.paypal.clientSecret
@@ -258,6 +323,7 @@ function readEnvStores(): StoreConfig[] {
         : undefined,
       sheet: s.sheet ? { spreadsheet: s.sheet.spreadsheet, tab: s.sheet.tab, monthly: s.sheet.monthly } : undefined,
       ordersSheet: s.ordersSheet ? { spreadsheet: s.ordersSheet.spreadsheet, monthly: s.ordersSheet.monthly } : undefined,
+      paypalSheet: s.paypalSheet ? { spreadsheet: s.paypalSheet.spreadsheet, monthly: s.paypalSheet.monthly } : undefined,
       source: "env",
       createdAt: "1970-01-01T00:00:00.000Z",
     });
@@ -280,7 +346,7 @@ export async function listStores(): Promise<StoreConfig[]> {
   const seen = new Set(env.map((s) => s.domain));
   const file = (await readFileStores()).filter((s) => !seen.has(s.domain));
   const demo = demoStoreConfig();
-  return demo ? [...env, ...file, demo] : [...env, ...file];
+  return linkPaypalAccounts(demo ? [...env, ...file, demo] : [...env, ...file]);
 }
 
 export async function getStore(id: string): Promise<StoreConfig | null> {
@@ -307,6 +373,8 @@ export type UpsertStoreInput = {
   label?: string;
   /** Empty = none. */
   loginEmail?: string;
+  /** Empty = none. */
+  paypalEmail?: string;
   clientId: string;
   /** Empty string on edit = keep the existing secret. */
   clientSecret: string;
@@ -340,7 +408,8 @@ export async function upsertStore(input: UpsertStoreInput): Promise<StoreConfig>
       id,
       domain,
       label: input.label?.trim() || undefined,
-      loginEmail: normalizeLoginEmail(input.loginEmail) ?? undefined,
+      loginEmail: normalizeEmail(input.loginEmail) ?? undefined,
+      paypalEmail: normalizeEmail(input.paypalEmail) ?? undefined,
       clientId: input.clientId.trim(),
       clientSecretEnc,
       paypal,

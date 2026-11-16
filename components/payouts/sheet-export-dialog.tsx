@@ -114,10 +114,16 @@ export function SheetExportDialog({
   labels: t,
   sheetLabels: s,
   filterKeys = TXN_FILTER_KEYS,
+  tabMonth,
   ...ctx
 }: ScopeContext & {
   /** Page URL params that are filters/sort (copied into the export request). */
   filterKeys?: readonly string[];
+  /**
+   * "YYYY-MM" whose month tab the picker opens on, for a page whose date range is a calendar month but that has
+   * no Month filter (so `month` stays null and the scope doesn't jump to "matching your search"). Default: `month`.
+   */
+  tabMonth?: string | null;
   /** Route Handler path, e.g. "/en/s/sol/payouts/transactions/sheet". */
   sheetUrl: string;
   /** localStorage key remembering the picked tab (per store). */
@@ -188,9 +194,10 @@ export function SheetExportDialog({
       // The page is committed here (the button is disabled while a filter change loads), so the month,
       // the tab picked for it and the rows exported (page.get()) all come from this one URL.
       page.take();
-      openMonth.current = ctx.month;
+      const month = tabMonth ?? ctx.month;
+      openMonth.current = month;
       setStatus({ kind: "idle" });
-      if (sheet.configured) void loadTabs(ctx.month);
+      if (sheet.configured) void loadTabs(month);
     }
     scope.resetForOpen();
     dialog.current?.showModal();

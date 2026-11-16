@@ -23,7 +23,7 @@ export const TRANSACTIONS_SHEET: SheetSchema = {
   idColumn: "Transaction ID",
   legacyKey: ["Transaction Date", "Type", "Order", "Amount"],
   numericKey: ["Amount"],
-  foreignIds: ["Lineitem ID"],
+  foreignIds: ["Lineitem ID", "Event code"],
 };
 
 const FIELD = (name: (typeof SHEET_COLUMNS)[number]) => (SHEET_COLUMNS as readonly string[]).indexOf(name);

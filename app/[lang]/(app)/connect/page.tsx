@@ -62,6 +62,7 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
             initialDomain={domainParam}
             initialLabel={known?.label ?? ""}
             initialLoginEmail={known?.loginEmail ?? ""}
+            initialPaypalEmail={known?.paypalEmail ?? ""}
             canWrite={canWrite}
             t={t}
           />
@@ -93,6 +94,13 @@ function ConfiguredStores({ lang, stores, canWrite }: { lang: Locale; stores: Pu
                   {s.label ? `${s.domain} · ` : ""}
                   <span className="font-mono">{fmt(t.clientIdTail, { tail: s.clientIdTail })}</span>
                 </p>
+                {s.loginEmail || s.paypalEmail ? (
+                  <p className="truncate text-xs text-subdued">
+                    {[s.loginEmail ? `${t.loginShort}: ${s.loginEmail}` : null, s.paypalEmail ? `${t.paypalEmailShort}: ${s.paypalEmail}` : null]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                ) : null}
               </div>
               <div className="flex items-center gap-1">
                 <Link

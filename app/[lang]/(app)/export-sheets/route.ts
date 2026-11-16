@@ -96,6 +96,7 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/export-s
         try {
           const r = await DATASETS[dataset].syncMonth({
             io: { gql, rest, deadline },
+            storeId: t.id,
             account: run.account,
             spreadsheetId: run.spreadsheetId,
             base: run.base,

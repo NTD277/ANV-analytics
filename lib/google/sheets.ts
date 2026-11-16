@@ -98,24 +98,41 @@ export type SheetSetup =
 
 export type SheetSetupProblem = "account_missing" | "account_invalid" | "sheet_missing" | "sheet_invalid";
 
-/** What a spreadsheet receives: Order transactions (GOOGLE_SHEET_ID) or Orders (GOOGLE_ORDERS_SHEET_ID). */
-export type SheetDataset = "transactions" | "orders";
+/**
+ * What a spreadsheet receives: Order transactions (GOOGLE_SHEET_ID), Orders (GOOGLE_ORDERS_SHEET_ID) or the PayPal
+ * account activity (GOOGLE_PAYPAL_SHEET_ID).
+ */
+export type SheetDataset = "transactions" | "orders" | "paypal";
 
 /** Environment variable naming the spreadsheet of a dataset (for setup hints). */
-export const SHEET_ID_ENV: Record<SheetDataset, string> = { transactions: "GOOGLE_SHEET_ID", orders: "GOOGLE_ORDERS_SHEET_ID" };
+export const SHEET_ID_ENV: Record<SheetDataset, string> = {
+  transactions: "GOOGLE_SHEET_ID",
+  orders: "GOOGLE_ORDERS_SHEET_ID",
+  paypal: "GOOGLE_PAYPAL_SHEET_ID",
+};
 
 /**
  * Where a store's transactions (or orders) go, or what's missing. `fallbackName` = shop name (used when the
- * store has no label). Month tabs are "<base> MM/YY" in both spreadsheets; should the orders spreadsheet be the
- * transactions one, orders use "<base> Orders" so the two never share a tab.
+ * store has no label). Month tabs are "<base> MM/YY"; should the orders spreadsheet be the transactions one, orders
+ * use "<base> Orders" so the two never share a tab. PayPal tabs are always "<base> PayPal" ("<base> PayPal MM/YY").
  */
 export function sheetSetupFor(store: StoreConfig, fallbackName: string, dataset: SheetDataset = "transactions"): SheetSetup {
   const base = (store.sheet?.tab || store.label || fallbackName || store.id).trim().slice(0, 100);
   const account = readServiceAccount();
   const txnSheet = spreadsheetIdFrom(store.sheet?.spreadsheet || process.env.GOOGLE_SHEET_ID);
-  const sheetInput = dataset === "orders" ? store.ordersSheet?.spreadsheet || process.env.GOOGLE_ORDERS_SHEET_ID : store.sheet?.spreadsheet || process.env.GOOGLE_SHEET_ID;
+  const sheetInput =
+    dataset === "orders"
+      ? store.ordersSheet?.spreadsheet || process.env.GOOGLE_ORDERS_SHEET_ID
+      : dataset === "paypal"
+        ? store.paypalSheet?.spreadsheet || process.env.GOOGLE_PAYPAL_SHEET_ID
+        : store.sheet?.spreadsheet || process.env.GOOGLE_SHEET_ID;
   const spreadsheetId = spreadsheetIdFrom(sheetInput);
-  const tab = dataset === "orders" && spreadsheetId && spreadsheetId === txnSheet ? `${base} Orders`.slice(0, 100) : base;
+  const tab =
+    dataset === "paypal"
+      ? `${base} PayPal`.slice(0, 100)
+      : dataset === "orders" && spreadsheetId && spreadsheetId === txnSheet
+        ? `${base} Orders`.slice(0, 100)
+        : base;
   const problems: SheetSetupProblem[] = [];
   if (!account.ok) problems.push(account.reason === "missing" ? "account_missing" : "account_invalid");
   if (!spreadsheetId) problems.push(sheetInput?.trim() ? "sheet_invalid" : "sheet_missing");

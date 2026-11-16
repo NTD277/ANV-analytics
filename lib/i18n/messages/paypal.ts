@@ -53,6 +53,7 @@ export const paypalMessages = defineMessages({
     st_UNKNOWN: "Unknown",
 
     sectionAccount: "PayPal account",
+    accountEmail: "Account email",
     sectionAccountHint: "Activity reported by PayPal's Transaction Search API, in the shop's timezone.",
     latency: "PayPal reports transactions with a delay of up to 3 hours.",
     sandbox: "Sandbox",
@@ -97,6 +98,53 @@ export const paypalMessages = defineMessages({
     pst_P: "Pending",
     pst_D: "Denied",
     pst_V: "Reversed",
+
+    balancesShared: "PayPal balance (whole account · {count} stores)",
+    sharedTitle: "This PayPal account is used by {count} stores",
+    sharedStoreView:
+      "Showing only {store}'s transactions: those whose PayPal invoice ID is the payment ID of one of {store}'s orders (payments, fees, refunds, holds). Withdrawals to bank, currency conversions and payments of no store are left out. Stores on this account: {stores}.",
+    sharedAccountView: "Showing every transaction of the PayPal account, whichever store it belongs to. Stores on this account: {stores}.",
+    sharedHistory:
+      "Without the read_all_orders scope only orders of the last 60 days can be read, so transactions of older orders (released holds, refunds …) don't show for any store.",
+    viewAccount: "Show the whole PayPal account",
+    viewStore: "Show only {store}",
+    splitTitle: "Money by store",
+    splitHint:
+      "Each store's PayPal transactions in these dates, matched through its orders' payment IDs (only orders of the last 60 days can be matched without read_all_orders). Transactions of no store aren't counted.",
+    splitStore: "Store",
+    splitPayments: "Payments",
+    splitHeld: "Holds",
+    splitFailed: "Couldn't read the orders of {stores}, so their transactions aren't counted.",
+    err_orders_lookup: "Couldn't read this store's Shopify orders to pick out its PayPal transactions ({detail}).",
+
+    exportTitle: "Export PayPal activity",
+    scopeAll: "All activity in the selected dates",
+    scopeSearch: "{count} transactions matching the event filter",
+    scopeSearchMore: "{count}+ transactions matching the event filter",
+    scopeSearchNone: "Transactions matching the event filter",
+    scopeDates: "Transactions by date",
+    exportItems: "Export transactions",
+    exportFailed: "The export didn't finish. PayPal may be busy, or there are too many transactions — try again or choose a shorter date range.",
+    sheetTitle: "Export PayPal activity to Google Sheets",
+    sheetHowItWorks:
+      "One row per PayPal transaction, with the same columns as the CSV. Exporting again updates the rows already in the tab (Pending → Completed …) and adds new transactions below; columns you added yourself are left alone.",
+    sheetAuto: "Automatic: every day at 00:00 UTC, all of this month's PayPal activity is updated in tab “{tab}”.",
+    sheetSetupHint:
+      "Set {vars} in the environment variables (see README) — PayPal goes to its own spreadsheet. Share that spreadsheet with the service account's email as Editor.",
+    sheetErr_not_configured: "Google Sheets isn't connected for PayPal yet. Set GOOGLE_PAYPAL_SHEET_ID (and GOOGLE_SERVICE_ACCOUNT_JSON), then redeploy.",
+    sheetErr_sheet_not_found: "Google can't find the PayPal spreadsheet. Check GOOGLE_PAYPAL_SHEET_ID (or SHOPIFY_STORE_…_PAYPAL_SHEET_ID).",
+    sheetErr_too_large: "Too many PayPal transactions at once, or PayPal took too long. Choose a shorter date range.",
+    sheetErr_sheet_no_header:
+      "Row 1 of tab “{tab}” is empty but the tab has data below it. Put the column names in row 1 (Date, Event, Gross, Transaction ID …), or choose another tab.",
+    sheetErr_sheet_no_columns: "Tab “{tab}” has none of the PayPal export's columns in row 1 (Date, Event, Gross, Transaction ID …). Choose another tab or an empty one.",
+    sheetErr_sheet_full:
+      "The PayPal spreadsheet is full (Google allows 10 million cells per file). Create a new spreadsheet, share it with {email} as Editor and put its link in GOOGLE_PAYPAL_SHEET_ID (or SHOPIFY_STORE_…_PAYPAL_SHEET_ID), then redeploy.",
+    sheetErr_paypal_not_configured: "This store has no PayPal API credentials (SHOPIFY_STORE_…_PAYPAL_CLIENT_ID / _PAYPAL_CLIENT_SECRET).",
+    allTitle: "Export PayPal activity of all stores to Google Sheets",
+    allHint:
+      "Each store's PayPal activity of the month goes to that store's PayPal month tab in the PayPal spreadsheet (named like “SOL Footwear PayPal 10/26”); a missing tab is created. Transactions already there are updated, new ones are added below. Only stores with PayPal API credentials can be exported. Cancel stops the stores that are still reading from PayPal.",
+    allReading: "Reading from PayPal… {count} rows",
+    allTooLarge: "Too many PayPal transactions this month, or PayPal took too long. Try again, or export fewer stores at once.",
 
     err_not_configured: "PayPal credentials aren't configured for this store.",
     err_unauthorized:
@@ -173,6 +221,7 @@ export const paypalMessages = defineMessages({
     st_UNKNOWN: "Không rõ",
 
     sectionAccount: "Tài khoản PayPal",
+    accountEmail: "Email tài khoản",
     sectionAccountHint: "Hoạt động do API Transaction Search của PayPal trả về, theo múi giờ của store.",
     latency: "PayPal cập nhật giao dịch chậm tối đa khoảng 3 giờ.",
     sandbox: "Sandbox",
@@ -217,6 +266,53 @@ export const paypalMessages = defineMessages({
     pst_P: "Đang chờ",
     pst_D: "Bị từ chối",
     pst_V: "Đã đảo",
+
+    balancesShared: "Số dư PayPal (cả tài khoản · {count} store)",
+    sharedTitle: "Tài khoản PayPal này dùng chung cho {count} store",
+    sharedStoreView:
+      "Đang chỉ hiện giao dịch của {store}: các giao dịch có Invoice ID của PayPal trùng payment ID của một đơn hàng của {store} (thanh toán, phí, hoàn tiền, tạm giữ). Rút tiền về ngân hàng, đổi ngoại tệ và các khoản không thuộc store nào được ẩn. Các store dùng tài khoản này: {stores}.",
+    sharedAccountView: "Đang hiện mọi giao dịch của tài khoản PayPal, của bất kỳ store nào. Các store dùng tài khoản này: {stores}.",
+    sharedHistory:
+      "Chưa có quyền read_all_orders nên chỉ đọc được đơn 60 ngày gần nhất: giao dịch của đơn cũ hơn (giải phóng tạm giữ, hoàn tiền…) không hiện ở store nào.",
+    viewAccount: "Xem toàn bộ tài khoản PayPal",
+    viewStore: "Chỉ xem {store}",
+    splitTitle: "Tiền theo từng store",
+    splitHint:
+      "Giao dịch PayPal của từng store trong khoảng ngày này, khớp qua payment ID của đơn hàng (chưa có quyền read_all_orders thì chỉ khớp được đơn 60 ngày gần nhất). Các khoản không thuộc store nào không được tính.",
+    splitStore: "Store",
+    splitPayments: "Thanh toán",
+    splitHeld: "Tạm giữ",
+    splitFailed: "Không đọc được đơn hàng của {stores} nên chưa tính giao dịch của các store này.",
+    err_orders_lookup: "Không đọc được đơn hàng Shopify của store này để lọc giao dịch PayPal của nó ({detail}).",
+
+    exportTitle: "Xuất giao dịch PayPal",
+    scopeAll: "Toàn bộ giao dịch trong khoảng ngày đang chọn",
+    scopeSearch: "{count} giao dịch khớp bộ lọc sự kiện",
+    scopeSearchMore: "{count}+ giao dịch khớp bộ lọc sự kiện",
+    scopeSearchNone: "Giao dịch khớp bộ lọc sự kiện",
+    scopeDates: "Giao dịch theo khoảng ngày",
+    exportItems: "Xuất giao dịch",
+    exportFailed: "Chưa xuất xong. PayPal có thể đang quá tải hoặc có quá nhiều giao dịch — thử lại hoặc chọn khoảng ngày ngắn hơn.",
+    sheetTitle: "Xuất giao dịch PayPal ra Google Sheets",
+    sheetHowItWorks:
+      "Mỗi giao dịch PayPal 1 dòng, cùng các cột với file CSV. Xuất lại sẽ cập nhật các dòng đã có trong tab (Đang chờ → Hoàn tất …) và thêm giao dịch mới xuống dưới; cột bạn tự thêm được giữ nguyên.",
+    sheetAuto: "Tự động: mỗi ngày lúc 00:00 UTC, toàn bộ giao dịch PayPal của tháng này được cập nhật vào tab “{tab}”.",
+    sheetSetupHint:
+      "Khai báo {vars} trong biến môi trường (xem README) — PayPal ghi vào một file Google Sheet riêng. Chia sẻ file đó cho email của service account với quyền Editor.",
+    sheetErr_not_configured: "Chưa kết nối Google Sheets cho PayPal. Khai báo GOOGLE_PAYPAL_SHEET_ID (và GOOGLE_SERVICE_ACCOUNT_JSON) rồi deploy lại.",
+    sheetErr_sheet_not_found: "Google không tìm thấy file Sheet PayPal. Kiểm tra GOOGLE_PAYPAL_SHEET_ID (hoặc SHOPIFY_STORE_…_PAYPAL_SHEET_ID).",
+    sheetErr_too_large: "Quá nhiều giao dịch PayPal một lúc, hoặc PayPal xử lý quá lâu. Hãy chọn khoảng ngày ngắn hơn.",
+    sheetErr_sheet_no_header:
+      "Dòng 1 của tab “{tab}” đang trống nhưng bên dưới có dữ liệu. Hãy điền tên cột ở dòng 1 (Date, Event, Gross, Transaction ID …), hoặc chọn tab khác.",
+    sheetErr_sheet_no_columns: "Dòng 1 của tab “{tab}” không có cột nào của file export PayPal (Date, Event, Gross, Transaction ID …). Hãy chọn tab khác hoặc một tab trống.",
+    sheetErr_sheet_full:
+      "File Sheet PayPal đã đầy (mỗi file tối đa 10 triệu ô). Tạo một file mới, chia sẻ cho {email} quyền Editor rồi đặt link vào GOOGLE_PAYPAL_SHEET_ID (hoặc SHOPIFY_STORE_…_PAYPAL_SHEET_ID) và deploy lại.",
+    sheetErr_paypal_not_configured: "Store này chưa có thông tin API PayPal (SHOPIFY_STORE_…_PAYPAL_CLIENT_ID / _PAYPAL_CLIENT_SECRET).",
+    allTitle: "Xuất giao dịch PayPal các store ra Google Sheets",
+    allHint:
+      "Giao dịch PayPal trong tháng của từng store được ghi vào tab PayPal theo tháng của store đó trong file Sheet PayPal (đặt tên kiểu “SOL Footwear PayPal 10/26”); chưa có tab thì tự tạo. Giao dịch đã có được cập nhật, giao dịch mới được thêm xuống dưới. Chỉ xuất được các store đã có thông tin API PayPal. Bấm Huỷ sẽ dừng các store còn đang đọc từ PayPal.",
+    allReading: "Đang đọc từ PayPal… {count} dòng",
+    allTooLarge: "Tháng này có quá nhiều giao dịch PayPal hoặc PayPal xử lý quá lâu. Thử lại, hoặc xuất ít store hơn mỗi lần.",
 
     err_not_configured: "Store này chưa cấu hình thông tin PayPal.",
     err_unauthorized:

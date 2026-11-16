@@ -28,6 +28,7 @@ export function demoStoreConfig(): StoreConfig | null {
     domain: DEMO_DOMAIN,
     label: "Demo store",
     loginEmail: "owner@demo-store.example",
+    paypalEmail: "paypal@demo-store.example",
     clientId: "demo",
     clientSecret: "demo",
     paypal: { clientId: "demo", clientSecret: "demo", sandbox: true },

@@ -54,9 +54,13 @@ export async function logout(): Promise<void> {
  */
 export async function refreshStore(storeId: string): Promise<void> {
   await assertSession();
-  if (!(await getStore(storeId))) return;
+  const store = await getStore(storeId);
+  if (!store) return;
   forgetToken(storeId);
   updateTag(`store:${storeId}`);
+  // a shared PayPal account: its transactions / balances are cached under the lead store, and the money-by-store
+  // table reads every member's PayPal orders
+  for (const id of store.paypalAccount?.stores ?? []) updateTag(`paypal:${id}`);
 }
 
 export async function refreshAllStores(): Promise<void> {

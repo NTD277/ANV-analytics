@@ -32,6 +32,11 @@ export type SheetSchema = {
   numericKey?: readonly string[];
   /** Id columns of the other exports: a tab whose row 1 has one belongs to another dataset and is refused. */
   foreignIds?: readonly string[];
+  /**
+   * Columns whose empty value means "not known this time" rather than "now empty": it never overwrites what the
+   * tab already holds (e.g. a looked-up name that a later lookup can no longer find).
+   */
+  keepWhenEmpty?: readonly string[];
 };
 
 export type SheetRow = { id: string; date: string; values: CellValue[] };
@@ -108,6 +113,9 @@ export async function syncRowsToSheet(
   const ID_FIELD = field(schema.idColumn);
   const LEGACY_KEY = schema.legacyKey.map(field);
   const NUMERIC_KEY = new Set((schema.numericKey ?? []).map(field));
+  const KEEP = new Set((schema.keepWhenEmpty ?? []).map(field));
+  /** An empty value in a keepWhenEmpty column = "unknown this time": the cell is left as it is. */
+  const keeps = (f: number, v: CellValue | undefined) => KEEP.has(f) && text(v) === "";
 
   const book = opts.book ?? (await api.getSpreadsheet());
   let tab = findTab(book.tabs, tabName);
@@ -160,10 +168,11 @@ export async function syncRowsToSheet(
   /** A sheet row's cells for one export row: export values in their columns, null (= untouched) elsewhere. */
   const toCells = (values: CellValue[]): CellValue[] => {
     const out: CellValue[] = new Array(width).fill(null);
-    for (const [f, c] of mapped) out[c] = values[f] ?? "";
+    for (const [f, c] of mapped) out[c] = keeps(f, values[f]) ? null : (values[f] ?? "");
     return out;
   };
-  const sameRow = (row: CellValue[] | undefined, values: CellValue[]) => mapped.every(([f, c]) => text(row?.[c]) === text(values[f]));
+  const sameRow = (row: CellValue[] | undefined, values: CellValue[]) =>
+    mapped.every(([f, c]) => keeps(f, values[f]) || text(row?.[c]) === text(values[f]));
   const legacyUsable = LEGACY_KEY.length > 0 && LEGACY_KEY.every((f) => colOf[f] >= 0);
   const keyPart = (f: number, v: CellValue | undefined) => {
     const s = text(v);

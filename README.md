@@ -16,6 +16,7 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | `SHOPIFY_STORE_<KEY>_CLIENT_SECRET` | ✅ / store | Sensitive |
 | `SHOPIFY_STORE_<KEY>_LABEL` | | Tên hiển thị |
 | `SHOPIFY_STORE_<KEY>_LOGIN_EMAIL` | | Email chủ store dùng để đăng nhập Shopify. Dùng để nhóm store (trang chủ, menu chọn store, Xuất tất cả store). App không tự lấy email này từ Shopify ở bất kỳ gói nào, nên muốn nhóm store thì phải khai báo |
+| `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` | | Email của tài khoản PayPal nhận tiền PayPal / payout của store (thường khác `LOGIN_EMAIL`). Hiện dưới tên store ở trang chủ và cạnh tiêu đề "Tài khoản PayPal" ở trang PayPal. API PayPal không trả về email này nên phải khai báo; không cần Client ID / Secret |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID` / `_PAYPAL_CLIENT_SECRET` | | PayPal REST app (Live) của tài khoản PayPal Business gắn với store, bật **Transaction search** |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX` | | `1` nếu dùng sandbox |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | cho Export to Sheets | Toàn bộ nội dung file JSON key của Google service account (hoặc chuỗi base64 của nó). Sensitive. Xem [Export to Google Sheets](#export-to-google-sheets) |
@@ -27,6 +28,9 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | `GOOGLE_ORDERS_SHEET_ID` | cho Xuất đơn hàng ra Sheets | ID hoặc link của **một Google Sheet riêng cho đơn hàng** (share quyền Editor cho service account). Xem [Xuất đơn hàng](#xuất-đơn-hàng-orders) |
 | `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID` | | Tuỳ chọn: file Sheet đơn hàng riêng cho store này (ghi đè `GOOGLE_ORDERS_SHEET_ID`) |
 | `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY` | | `0` = không tự động xuất đơn hàng của store này |
+| `GOOGLE_PAYPAL_SHEET_ID` | cho Xuất PayPal ra Sheets | ID hoặc link của **một Google Sheet riêng cho PayPal** (share quyền Editor cho service account). Xem [Xuất giao dịch PayPal](#xuất-giao-dịch-paypal) |
+| `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID` | | Tuỳ chọn: file Sheet PayPal riêng cho store này (ghi đè `GOOGLE_PAYPAL_SHEET_ID`) |
+| `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY` | | `0` = không tự động xuất PayPal của store này |
 | `GOOGLE_SHEET_MONTH_FORMAT` | | `MM/YY` hoặc `MM/YYYY` cho tab tháng mới (mặc định: theo các tab tháng đang có) |
 | `DEMO_STORE` | | `1` = thêm "Demo store" dữ liệu giả (chỉ dùng local, **không** đặt trên Vercel) |
 
@@ -47,6 +51,8 @@ Trên Vercel: Settings → Environment Variables → dán cả khối `.env` →
 Trang **Connect store** (`/en/connect`) kiểm tra domain + Client ID + secret (không lưu) và tạo sẵn khối biến môi trường để dán vào Vercel.
 
 Trang chủ (**Tất cả cửa hàng**), menu chọn store trên thanh trên cùng và hộp thoại **Xuất tất cả store** nhóm các store theo **email login Shopify của chủ store** — khai báo bằng `SHOPIFY_STORE_<KEY>_LOGIN_EMAIL` (hoặc ô "Email login" ở trang Connect). App không tự lấy email này từ Shopify (ở mọi gói): Shopify chỉ cho app đọc chủ tài khoản (`shop.accountOwner`, cần scope `read_users`) ở store gói **Plus / Advanced**, các store hiện tại đều không đọc được; "Store email" trong Settings → General là email liên hệ, không phải email login, nên không dùng. Nhóm xếp theo email; store chưa khai báo nằm cuối, nhóm "Chưa khai báo email login". Chưa store nào khai báo thì không hiện nhóm.
+
+Email tài khoản **PayPal** nhận tiền / payout của store thường khác email login, nên khai báo riêng bằng `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` (hoặc ô "Email tài khoản PayPal" trong mục PayPal ở trang Connect). Email này hiện dưới tên store ở trang chủ, cạnh tiêu đề "Tài khoản PayPal" ở trang PayPal và trong danh sách store ở trang Connect; không dùng để nhóm store.
 
 ## Export to Google Sheets
 
@@ -94,6 +100,25 @@ Lưu ý:
 - Đơn hàng dùng **file Google Sheet riêng** vì rất nhiều ô: một store ~5.500 đơn/tháng ≈ 14.000 dòng × 80 cột ≈ 1,1 triệu ô/tháng, mà mỗi file Google Sheet tối đa 10 triệu ô. Khi file gần đầy, tạo file mới và đổi `GOOGLE_ORDERS_SHEET_ID` (hoặc đặt `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID` cho store lớn). Nếu để `GOOGLE_ORDERS_SHEET_ID` trùng `GOOGLE_SHEET_ID`, tab đơn hàng tự đặt tên `<tên store> Orders MM/YY` để không đè tab giao dịch.
 - Chưa có quyền `read_all_orders` thì Shopify chỉ trả đơn **60 ngày gần nhất**: tháng cũ hơn sẽ thiếu đơn (hộp thoại Xuất tất cả store có ghi chú).
 - Cài đặt: tạo một Google Sheet mới → Share cho email service account quyền **Editor** → đặt `GOOGLE_ORDERS_SHEET_ID` = link sheet → redeploy.
+
+## Xuất giao dịch PayPal
+
+Trang **PayPal** (store có `PAYPAL_CLIENT_ID` / `_SECRET`) có 3 nút giống trang Order transactions. Cột giống bảng trên web: `Date, Event, Event code, Status, Name, Invoice ID, Shopify order, Currency, Gross, Fee, Net, Transaction ID` (nhãn Event / Status luôn tiếng Anh như file của Shopify; ngày giờ theo múi giờ store; `Shopify order` = đơn có payment ID trùng Invoice ID của PayPal).
+
+- **Xuất file**: CSV. Phạm vi: trang hiện tại / toàn bộ giao dịch trong khoảng ngày đang chọn / các giao dịch khớp bộ lọc Sự kiện / theo khoảng ngày. Đọc thẳng từ PayPal (không dùng cache 15 phút của trang, trừ "trang hiện tại").
+- **Xuất ra Sheets**: ghi vào file Sheet PayPal riêng (`GOOGLE_PAYPAL_SHEET_ID`), tab mặc định `<tên store> PayPal`; cột cuối `Transaction ID` là khoá nên xuất lại không trùng: giao dịch đã có được cập nhật (vd. Đang chờ → Hoàn tất), giao dịch mới thêm xuống dưới. Gross / Fee / Net là số.
+- **Xuất tất cả store**: chọn tháng + store → tab `<tên store> PayPal MM/YY`. Store chưa có API PayPal hiện "Store này chưa có thông tin API PayPal".
+- **Tự động mỗi ngày 00:00 UTC**: `/api/cron/paypal-sheets` (cùng `CRON_SECRET`), cập nhật cả tháng hiện tại (10 ngày đầu tháng chạy thêm tháng trước). Tắt cho 1 store: `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY=0`; file riêng cho 1 store: `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID`. Chạy tay: `curl -H "Authorization: Bearer $CRON_SECRET" "https://<domain>/api/cron/paypal-sheets?store=<store-id>&month=2026-10"`.
+- PayPal cập nhật giao dịch chậm tối đa ~3 giờ, nên giao dịch cuối ngày sẽ vào ở lần chạy hôm sau. Chưa có `read_all_orders` thì cột `Shopify order` chỉ tìm được đơn 60 ngày gần nhất; khi xuất lại tháng cũ, tên đơn đã ghi trước đó được giữ nguyên.
+- Cài đặt: tạo Google Sheet mới → Share cho email service account quyền **Editor** → đặt `GOOGLE_PAYPAL_SHEET_ID` = link sheet → redeploy.
+
+### Một tài khoản PayPal cho nhiều store
+
+- Các store có **cùng `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL`** (hoặc cùng `PAYPAL_CLIENT_ID`) được coi là dùng chung một tài khoản PayPal. Chỉ cần 1 store trong nhóm có `PAYPAL_CLIENT_ID` / `_SECRET`; các store còn lại dùng chung thông tin đó.
+- Giao dịch thuộc store nào: Shopify gửi **payment ID của đơn** làm **Invoice ID** bên PayPal, nên giao dịch (thanh toán, phí, hoàn tiền, tạm giữ / giải phóng) thuộc store có đơn PayPal (cổng `paypal` hoặc `Credit & Debit Card by PayPal`) mang payment ID đó.
+- Trang PayPal của mỗi store chỉ hiện giao dịch của store đó; nút **Xem toàn bộ tài khoản PayPal** (`?view=account`) hiện mọi giao dịch, kể cả rút tiền về ngân hàng, đổi ngoại tệ và các khoản không thuộc store nào. Thẻ **Tiền theo từng store** chia tiền trong khoảng ngày theo store. Số dư là của cả tài khoản.
+- Xuất file / Xuất ra Sheets / Xuất tất cả store / cron: mỗi store chỉ ghi giao dịch của nó (Xuất file ở chế độ "toàn bộ tài khoản" thì xuất hết).
+- Chưa có `read_all_orders` thì chỉ khớp được đơn 60 ngày gần nhất: giao dịch của đơn cũ hơn sẽ không hiện ở store nào.
 
 ## Chạy local
 

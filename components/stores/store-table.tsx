@@ -191,6 +191,16 @@ function StoreCell({
             {isDemoStore(store) ? <Badge tone="info">{common[lang].demo}</Badge> : null}
           </div>
           <p className="truncate text-xs text-subdued">{store.domain}</p>
+          {store.paypalEmail ? (
+            // the PayPal account (SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL) — usually not the login email the rows are grouped by
+            <p className="truncate text-xs text-subdued">
+              <span className="sr-only">{t.paypalEmail}: </span>
+              <span aria-hidden className="font-medium text-faint">
+                PayPal{" "}
+              </span>
+              {store.paypalEmail}
+            </p>
+          ) : null}
           {shown.length ? (
             <ul className="relative z-[1] mt-1 flex flex-wrap gap-1" aria-label={statusMessages[lang].missingScopesTitle}>
               {shown.map((s) => (

@@ -44,6 +44,7 @@ export type AllStoresLabels = Record<
   | "allReason_future_month"
   | "allReason_sheet_error"
   | "allReason_not_found"
+  | "allReason_paypal_not_configured"
   | "allWarn_history_60_days"
   | "allTooLarge"
   | "allFailed"
@@ -100,8 +101,8 @@ export function AllStoresSheetDialog({
 }: {
   /** Route Handler path, e.g. "/en/export-sheets". */
   endpoint: string;
-  /** What is exported: Order transactions (default) or Orders — each has its own spreadsheet. */
-  dataset?: "transactions" | "orders";
+  /** What is exported: Order transactions (default), Orders or the PayPal account — each has its own spreadsheet. */
+  dataset?: "transactions" | "orders" | "paypal";
   /** "YYYY-MM": the page's Month filter, else this month. */
   defaultMonth: string;
   /** Newest first. */

@@ -2,7 +2,7 @@
 
 import { refresh, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
-import { normalizeLoginEmail } from "@/lib/admin-groups";
+import { normalizeEmail } from "@/lib/admin-groups";
 import { assertSession } from "@/lib/auth/require";
 import { fmt, isLocale, type Locale } from "@/lib/i18n/config";
 import { statusMessages } from "@/lib/i18n/messages/status";
@@ -49,7 +49,7 @@ export type ShopFacts = {
 
 export type TestResult =
   | { kind: "session"; message: string }
-  | { kind: "invalid"; field: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypal"; message: string }
+  | { kind: "invalid"; field: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypalEmail" | "paypal"; message: string }
   | {
       kind: "failed";
       domain: string;
@@ -315,7 +315,9 @@ export async function testConnection(formData: FormData): Promise<TestResult> {
   if (!clientId) return { kind: "invalid", field: "clientId", message: t.requiredClientId };
   if (!clientSecret) return { kind: "invalid", field: "clientSecret", message: t.requiredClientSecret };
   const loginEmail = field(formData, "loginEmail", 300);
-  if (loginEmail && !normalizeLoginEmail(loginEmail)) return { kind: "invalid", field: "loginEmail", message: t.invalidLoginEmail };
+  if (loginEmail && !normalizeEmail(loginEmail)) return { kind: "invalid", field: "loginEmail", message: t.invalidLoginEmail };
+  const paypalEmail = field(formData, "paypalEmail", 300);
+  if (paypalEmail && !normalizeEmail(paypalEmail)) return { kind: "invalid", field: "paypalEmail", message: t.invalidPaypalEmail };
   if (Boolean(ppId) !== Boolean(ppSecret)) return { kind: "invalid", field: "paypal", message: t.paypalIncomplete };
 
   const [shopify, paypal, stores] = await Promise.all([
@@ -353,7 +355,9 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
   if (!clientId) return { error: t.requiredClientId };
   if (!clientSecret) return { error: t.requiredClientSecret };
   const loginEmail = field(formData, "loginEmail", 300);
-  if (loginEmail && !normalizeLoginEmail(loginEmail)) return { error: t.invalidLoginEmail };
+  if (loginEmail && !normalizeEmail(loginEmail)) return { error: t.invalidLoginEmail };
+  const paypalEmail = field(formData, "paypalEmail", 300);
+  if (paypalEmail && !normalizeEmail(paypalEmail)) return { error: t.invalidPaypalEmail };
   if (Boolean(ppId) !== Boolean(ppSecret)) return { error: t.paypalIncomplete };
 
   let id: string;
@@ -362,6 +366,7 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
       domain,
       label: field(formData, "label", 100),
       loginEmail,
+      paypalEmail,
       clientId,
       clientSecret,
       paypal: ppId && ppSecret ? { clientId: ppId, clientSecret: ppSecret, sandbox: formData.get("paypalSandbox") === "on" } : null,

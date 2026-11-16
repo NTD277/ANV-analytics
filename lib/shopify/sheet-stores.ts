@@ -13,7 +13,14 @@ import { monthKey, monthSpan, resolveMonthTab, type Month } from "./transactions
  * list (GET) and the export itself (POST), both in app/[lang]/(app)/export-sheets/route.ts.
  */
 
-export type StoreReason = "store_not_ready" | "payments_scopes" | "payments_inactive" | "not_configured" | "future_month" | "sheet_error";
+export type StoreReason =
+  | "store_not_ready"
+  | "payments_scopes"
+  | "payments_inactive"
+  | "paypal_not_configured"
+  | "not_configured"
+  | "future_month"
+  | "sheet_error";
 
 /** Exportable, but not everything will be there. */
 export type StoreWarning = "history_60_days";
@@ -63,16 +70,17 @@ export async function loadStoreTargets(month: Month, now: Date, dataset: SheetDa
       const status = await getStoreStatus(store.id);
       if (!status.ok) return { ...base, reason: "store_not_ready", detail: status.code };
       const named = { ...base, name: store.label || status.shop.name || store.domain };
-      const blocked = DATASETS[dataset].blocked(status);
+      const blocked = DATASETS[dataset].blocked(status, store);
       if (blocked) return { ...named, reason: blocked.reason };
       const setup = sheetSetupFor(store, status.shop.name, dataset);
       if (!setup.ok) return { ...named, reason: "not_configured", detail: setup.problems.join(", ") };
       const timeZone = status.shop.ianaTimezone || "UTC";
       const today = todayInZone(timeZone, now);
       if (monthKey(month) > today.slice(0, 7)) return { ...named, reason: "future_month", detail: today };
-      // Without read_all_orders Shopify hides orders older than 60 days: that month's tab would miss some.
-      const partial =
-        dataset === "orders" && !status.features.allOrders && monthSpan(month, today).from < addDays(today, -(ORDER_HISTORY_DAYS - 1));
+      // Without read_all_orders Shopify hides orders older than 60 days: that month's tab would miss some — orders,
+      // and the PayPal transactions of a shared PayPal account (they are picked out through the store's orders).
+      const byOrders = dataset === "orders" || (dataset === "paypal" && Boolean(store.paypalAccount));
+      const partial = byOrders && !status.features.allOrders && monthSpan(month, today).from < addDays(today, -(ORDER_HISTORY_DAYS - 1));
       return {
         ...named,
         eligible: true,

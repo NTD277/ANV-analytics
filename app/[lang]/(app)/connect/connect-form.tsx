@@ -4,7 +4,7 @@ import { startTransition, useActionState, useId, useRef, useState, type FormEven
 import { CopyButton } from "@/components/stores/copy-button";
 import { IconAlert, IconCheck, IconX } from "@/components/ui/icons";
 import { Badge, Banner, buttonClass, Card, cx } from "@/components/ui/primitives";
-import { LOGIN_EMAIL_MAX } from "@/lib/admin-groups";
+import { EMAIL_MAX } from "@/lib/admin-groups";
 import { fmt } from "@/lib/i18n/config";
 import type { ConnectLabels } from "@/lib/i18n/messages/stores";
 import { saveStore, testConnection, type PayPalCheck, type SaveState, type TestResult } from "./actions";
@@ -21,6 +21,7 @@ type Values = {
   clientSecret: string;
   label: string;
   loginEmail: string;
+  paypalEmail: string;
   paypalClientId: string;
   paypalSecret: string;
   paypalSandbox: boolean;
@@ -34,6 +35,7 @@ const EMPTY: Values = {
   clientSecret: "",
   label: "",
   loginEmail: "",
+  paypalEmail: "",
   paypalClientId: "",
   paypalSecret: "",
   paypalSandbox: false,
@@ -47,6 +49,7 @@ function trimmed(v: Values): Values {
     clientSecret: v.clientSecret.trim(),
     label: v.label.trim(),
     loginEmail: v.loginEmail.trim(),
+    paypalEmail: v.paypalEmail.trim(),
     paypalClientId: v.paypalClientId.trim(),
     paypalSecret: v.paypalSecret.trim(),
   };
@@ -75,6 +78,7 @@ function envBlock(key: string, domain: string, raw: Values, mask: boolean): stri
   const lines = [`${p}DOMAIN=${domain}`, `${p}CLIENT_ID=${envValue(v.clientId)}`, `${p}CLIENT_SECRET=${secret(v.clientSecret)}`];
   if (v.label) lines.push(`${p}LABEL=${envValue(v.label)}`);
   if (v.loginEmail) lines.push(`${p}LOGIN_EMAIL=${envValue(v.loginEmail)}`);
+  if (v.paypalEmail) lines.push(`${p}PAYPAL_EMAIL=${envValue(v.paypalEmail)}`);
   if (v.paypalClientId && v.paypalSecret) {
     lines.push(`${p}PAYPAL_CLIENT_ID=${envValue(v.paypalClientId)}`, `${p}PAYPAL_CLIENT_SECRET=${secret(v.paypalSecret)}`);
     if (v.paypalSandbox) lines.push(`${p}PAYPAL_SANDBOX=1`);
@@ -218,14 +222,16 @@ export function ConnectForm({
   initialDomain,
   initialLabel = "",
   initialLoginEmail = "",
+  initialPaypalEmail = "",
   canWrite,
   t,
 }: {
   lang: string;
   initialDomain: string;
-  /** Display name and login email of the store being re-entered (from ?domain=), so saving keeps them. */
+  /** Display name, login and PayPal emails of the store being re-entered (from ?domain=), so saving keeps them. */
   initialLabel?: string;
   initialLoginEmail?: string;
+  initialPaypalEmail?: string;
   canWrite: boolean;
   t: ConnectLabels;
 }) {
@@ -236,14 +242,21 @@ export function ConnectForm({
     clientSecret: `${uid}-client-secret`,
     label: `${uid}-label`,
     loginEmail: `${uid}-login-email`,
+    ppEmail: `${uid}-pp-email`,
     ppId: `${uid}-pp-id`,
     ppSecret: `${uid}-pp-secret`,
     ppSandbox: `${uid}-pp-sandbox`,
   };
   const formRef = useRef<HTMLFormElement>(null);
-  const [values, setValues] = useState<Values>({ ...EMPTY, domain: initialDomain, label: initialLabel, loginEmail: initialLoginEmail });
+  const [values, setValues] = useState<Values>({
+    ...EMPTY,
+    domain: initialDomain,
+    label: initialLabel,
+    loginEmail: initialLoginEmail,
+    paypalEmail: initialPaypalEmail,
+  });
   const set = <K extends keyof Values>(k: K, v: Values[K]) => setValues((prev) => ({ ...prev, [k]: v }));
-  const [paypalOpen, setPaypalOpen] = useState(false);
+  const [paypalOpen, setPaypalOpen] = useState(Boolean(initialPaypalEmail));
 
   const [testState, dispatchTest, testing] = useActionState<TestState, { fd: FormData; values: Values }>(
     async (_prev, payload) => ({ result: await testConnection(payload.fd), values: payload.values }),
@@ -267,7 +280,14 @@ export function ConnectForm({
 
   const result = testState?.result ?? null;
   const invalidField = result?.kind === "invalid" ? result.field : null;
-  const errorFor = (f: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypal") =>
+  // Open the PayPal section on every new error inside it — also after the user collapsed it on an earlier,
+  // identical error (an `open={… || error}` prop would not change then, and the error would stay hidden).
+  const [seenResult, setSeenResult] = useState(result);
+  if (result !== seenResult) {
+    setSeenResult(result);
+    if (invalidField === "paypal" || invalidField === "paypalEmail") setPaypalOpen(true);
+  }
+  const errorFor = (f: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypalEmail" | "paypal") =>
     result?.kind === "invalid" && result.field === f ? result.message : null;
 
   return (
@@ -358,7 +378,7 @@ export function ConnectForm({
               type="email"
               value={values.loginEmail}
               onChange={(e) => set("loginEmail", e.target.value)}
-              maxLength={LOGIN_EMAIL_MAX}
+              maxLength={EMAIL_MAX}
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
@@ -371,7 +391,7 @@ export function ConnectForm({
 
         <details
           className="group mt-4 rounded-lg border border-line"
-          open={paypalOpen || Boolean(errorFor("paypal"))}
+          open={paypalOpen}
           onToggle={(e) => setPaypalOpen(e.currentTarget.open)}
         >
           <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
@@ -390,6 +410,32 @@ export function ConnectForm({
                 {errorFor("paypal")}
               </p>
             ) : null}
+            <Field
+              id={ids.ppEmail}
+              label={
+                <>
+                  {t.paypalEmail} <span className="font-normal text-subdued">({t.optional})</span>
+                </>
+              }
+              help={t.paypalEmailHelp}
+              error={errorFor("paypalEmail")}
+              className="sm:col-span-2"
+            >
+              <input
+                id={ids.ppEmail}
+                name="paypalEmail"
+                type="email"
+                value={values.paypalEmail}
+                onChange={(e) => set("paypalEmail", e.target.value)}
+                maxLength={EMAIL_MAX}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={invalidField === "paypalEmail" || undefined}
+                aria-describedby={describedBy(ids.ppEmail, true, invalidField === "paypalEmail")}
+                className={inputClass(invalidField === "paypalEmail")}
+              />
+            </Field>
             <Field id={ids.ppId} label={t.paypalClientId}>
               <input
                 id={ids.ppId}

@@ -125,6 +125,8 @@ async function credentials(storeId: string): Promise<{ demo: boolean; creds: Pay
 export const MAX_PAYPAL_ROWS = 5000;
 const WINDOW_DAYS = 30; // PayPal allows ≤ 31 days per request; 30 keeps DST days safe
 const PAGE_SIZE = 500;
+/** PayPal's search data trails real time by up to ~3 h; a window starting within this of "now" may be refused. */
+const REFRESH_LAG_MS = 6 * 3600_000;
 
 const isoSeconds = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -144,27 +146,47 @@ export function searchWindows(from: string, to: string, tz: string, nowMs: numbe
 
 export type PaypalActivity = { rows: PaypalTxn[]; truncated: boolean; lastRefreshed: string | null };
 
-/** Every balance-affecting PayPal transaction in [from, to] (shop-local dates), newest first, capped at MAX_PAYPAL_ROWS. */
-export async function getPaypalTransactions(storeId: string, from: string, to: string, tz: string): Promise<DataResult<PaypalActivity>> {
-  "use cache";
-  cacheTag(`store:${storeId}`, `paypal:${storeId}`);
-  let result: DataResult<PaypalActivity>;
-  try {
-    const { demo, creds } = await credentials(storeId);
-    const windows = searchWindows(from, to, tz, Date.now());
-    const raw: RawTxnDetail[] = [];
-    const state: { truncated: boolean; lastRefreshed: string | null } = { truncated: false, lastRefreshed: null };
+export type PaypalFetchOptions = {
+  /** "Now" for the window ends (PayPal rejects end dates in the future). */
+  nowMs: number;
+  /** Stop after this many rows and report `truncated` (newest rows are kept). */
+  maxRows: number;
+  /** Epoch ms: no new page is requested after it → PaypalError("too_large"). */
+  deadline?: number;
+};
 
-    // up to 3 windows in flight; pages within a window are sequential
-    const queue = [...windows];
-    const worker = async () => {
-      for (let w = queue.shift(); w; w = queue.shift()) {
-        for (let page = 1; ; page++) {
-          if (raw.length >= MAX_PAYPAL_ROWS) {
-            state.truncated = true;
-            return;
-          }
-          const res = demo
+/**
+ * Uncached core of the Transaction Search: every balance-affecting PayPal transaction in [from, to] (shop-local
+ * dates), newest first, de-duplicated by transaction id. Throws PaypalError. The page goes through the cached
+ * `getPaypalTransactions`; exports call this directly (fresh data, a higher row cap and a deadline).
+ */
+export async function fetchPaypalTransactions(
+  storeId: string,
+  from: string,
+  to: string,
+  tz: string,
+  opts: PaypalFetchOptions,
+): Promise<PaypalActivity> {
+  const { demo, creds } = await credentials(storeId);
+  const windows = searchWindows(from, to, tz, opts.nowMs);
+  const raw: RawTxnDetail[] = [];
+  const state: { truncated: boolean; lastRefreshed: string | null } = { truncated: false, lastRefreshed: null };
+
+  // up to 3 windows in flight; pages within a window are sequential
+  const queue = [...windows];
+  const worker = async () => {
+    for (let w = queue.shift(); w; w = queue.shift()) {
+      for (let page = 1; ; page++) {
+        if (raw.length >= opts.maxRows) {
+          state.truncated = true;
+          return;
+        }
+        if (opts.deadline && Date.now() > opts.deadline) {
+          throw new PaypalError("too_large", "Reading from PayPal took too long for this date range");
+        }
+        let res: RawSearch;
+        try {
+          res = demo
             ? demoPaypalSearch(w.start, w.end, page, PAGE_SIZE)
             : await paypalGet<RawSearch>(storeId, creds, "/v1/reporting/transactions", {
                 start_date: w.start,
@@ -173,23 +195,41 @@ export async function getPaypalTransactions(storeId: string, from: string, to: s
                 page_size: PAGE_SIZE,
                 page,
               });
-          raw.push(...(res.transaction_details ?? []));
-          if (res.last_refreshed_datetime && (!state.lastRefreshed || res.last_refreshed_datetime > state.lastRefreshed)) {
-            state.lastRefreshed = res.last_refreshed_datetime;
-          }
-          if (!res.total_pages || page >= res.total_pages) break;
+        } catch (e) {
+          // PayPal refuses a start date later than its last refresh (up to ~3 h behind, 400 "data for the given
+          // start date is not available"): a window that starts in the last hours has nothing searchable yet.
+          if (page === 1 && e instanceof PaypalError && e.code === "invalid_range" && Date.parse(w.start) > opts.nowMs - REFRESH_LAG_MS) break;
+          throw e;
         }
+        raw.push(...(res.transaction_details ?? []));
+        if (res.last_refreshed_datetime && (!state.lastRefreshed || res.last_refreshed_datetime > state.lastRefreshed)) {
+          state.lastRefreshed = res.last_refreshed_datetime;
+        }
+        if (!res.total_pages || page >= res.total_pages) break;
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(3, windows.length) }, worker));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, windows.length) }, worker));
 
-    const rows = raw
-      .map(toTxn)
-      .filter((r): r is PaypalTxn => r !== null)
-      .sort((a, b) => b.date.localeCompare(a.date))
-      .slice(0, MAX_PAYPAL_ROWS);
-    const lastRefreshed = state.lastRefreshed ? normalizePaypalDate(state.lastRefreshed) : null;
-    result = { ok: true, data: { rows, truncated: state.truncated || raw.length > MAX_PAYPAL_ROWS, lastRefreshed } };
+  const seen = new Set<string>();
+  const rows = raw
+    .map(toTxn)
+    .filter((r): r is PaypalTxn => r !== null && !seen.has(r.id) && Boolean(seen.add(r.id)))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  return {
+    rows: rows.slice(0, opts.maxRows),
+    truncated: state.truncated || rows.length > opts.maxRows,
+    lastRefreshed: state.lastRefreshed ? normalizePaypalDate(state.lastRefreshed) : null,
+  };
+}
+
+/** Every balance-affecting PayPal transaction in [from, to] (shop-local dates), newest first, capped at MAX_PAYPAL_ROWS. */
+export async function getPaypalTransactions(storeId: string, from: string, to: string, tz: string): Promise<DataResult<PaypalActivity>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `paypal:${storeId}`);
+  let result: DataResult<PaypalActivity>;
+  try {
+    result = { ok: true, data: await fetchPaypalTransactions(storeId, from, to, tz, { nowMs: Date.now(), maxRows: MAX_PAYPAL_ROWS }) };
   } catch (e) {
     result = toFailure(e);
   }

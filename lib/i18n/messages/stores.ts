@@ -19,6 +19,7 @@ export const storesMessages = defineMessages({
     colConversion: "Conversion rate",
     tableLabel: "Stores and key metrics for the selected period",
     loginEmail: "Login email",
+    paypalEmail: "PayPal account",
     loginUnknown: "No login email set",
     loginUnknownHint: "set SHOPIFY_STORE_<KEY>_LOGIN_EMAIL (or the login email field on the Connect page) to group these stores",
     previousValue: "Previous period: {value}",
@@ -61,6 +62,7 @@ export const storesMessages = defineMessages({
     colConversion: "Conversion rate",
     tableLabel: "Danh sách cửa hàng và chỉ số chính trong khoảng thời gian đã chọn",
     loginEmail: "Email login",
+    paypalEmail: "Tài khoản PayPal",
     loginUnknown: "Chưa khai báo email login",
     loginUnknownHint: "khai báo SHOPIFY_STORE_<KEY>_LOGIN_EMAIL (hoặc ô Email login ở trang Kết nối) để nhóm các store này",
     previousValue: "Kỳ so sánh: {value}",
@@ -146,7 +148,10 @@ export const connectMessages = defineMessages({
     loginEmailHelp:
       "The email the store owner signs in to Shopify with. The home page, the store switcher and Export all stores group the stores by it. The app can't get it from Shopify (Shopify only shares the account owner with apps on Plus or Advanced plans), so enter it here.",
     paypalSection: "PayPal",
-    paypalSectionHelp: "Only needed for the PayPal page.",
+    paypalSectionHelp: "PayPal account email (shown on the home page) and API credentials for the PayPal page.",
+    paypalEmail: "PayPal account email",
+    paypalEmailHelp:
+      "The email of the PayPal account this store's PayPal payments and payouts go to — often not the Shopify login email. Shown on the home page and the PayPal page. PayPal's API doesn't return it, so enter it here.",
     paypalClientId: "PayPal client ID",
     paypalSecret: "PayPal secret",
     paypalSandbox: "Sandbox credentials (for testing)",
@@ -158,6 +163,7 @@ export const connectMessages = defineMessages({
     requiredClientId: "Enter the Client ID.",
     requiredClientSecret: "Enter the Client secret.",
     invalidLoginEmail: "Enter an email address, for example owner@example.com, or leave it empty.",
+    invalidPaypalEmail: "Enter the PayPal account's email address, for example payouts@example.com, or leave it empty.",
     paypalIncomplete: "Enter both the PayPal client ID and secret, or leave both empty.",
     sessionExpired: "Your session has expired. Log in again, then retry.",
 
@@ -243,6 +249,8 @@ export const connectMessages = defineMessages({
     sourceEnv: "Environment variables",
     sourceFile: "Saved on this server",
     clientIdTail: "Client ID …{tail}",
+    loginShort: "Login",
+    paypalEmailShort: "PayPal",
     paypalConfigured: "PayPal",
     paypalSandboxBadge: "PayPal sandbox",
     open: "Open",
@@ -306,7 +314,10 @@ export const connectMessages = defineMessages({
     loginEmailHelp:
       "Email chủ store dùng để đăng nhập Shopify. Trang chủ, menu chọn store và Xuất tất cả store nhóm các store theo email này. App không tự lấy được email này từ Shopify (Shopify chỉ cho app đọc chủ tài khoản ở gói Plus hoặc Advanced) nên cần nhập tay.",
     paypalSection: "PayPal",
-    paypalSectionHelp: "Chỉ cần cho trang PayPal.",
+    paypalSectionHelp: "Email tài khoản PayPal (hiện ở trang chủ) và thông tin API cho trang PayPal.",
+    paypalEmail: "Email tài khoản PayPal",
+    paypalEmailHelp:
+      "Email của tài khoản PayPal nhận tiền PayPal và payout của store này — thường khác email login Shopify. Hiện ở trang chủ và trang PayPal. API của PayPal không trả về email này nên cần nhập tay.",
     paypalClientId: "PayPal client ID",
     paypalSecret: "PayPal secret",
     paypalSandbox: "Thông tin đăng nhập sandbox (để thử nghiệm)",
@@ -318,6 +329,7 @@ export const connectMessages = defineMessages({
     requiredClientId: "Nhập Client ID.",
     requiredClientSecret: "Nhập Client secret.",
     invalidLoginEmail: "Nhập một địa chỉ email, ví dụ owner@example.com, hoặc để trống.",
+    invalidPaypalEmail: "Nhập email của tài khoản PayPal, ví dụ payouts@example.com, hoặc để trống.",
     paypalIncomplete: "Nhập đủ cả PayPal client ID và secret, hoặc để trống cả hai.",
     sessionExpired: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại rồi thử lại.",
 
@@ -403,6 +415,8 @@ export const connectMessages = defineMessages({
     sourceEnv: "Biến môi trường",
     sourceFile: "Lưu trên server",
     clientIdTail: "Client ID …{tail}",
+    loginShort: "Login",
+    paypalEmailShort: "PayPal",
     paypalConfigured: "PayPal",
     paypalSandboxBadge: "PayPal sandbox",
     open: "Mở",
