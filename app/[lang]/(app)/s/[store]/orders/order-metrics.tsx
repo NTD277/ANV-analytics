@@ -19,7 +19,7 @@ const LABEL_KEY = {
 
 const INVERT = Object.fromEntries(ORDER_METRICS.map((m) => [m.key, m.invert])) as Record<OrderMetricKey, boolean>;
 
-const strip = "overflow-x-auto rounded-[var(--radius-card)] bg-surface shadow-[var(--shadow-card)]";
+const strip = "relative overflow-x-auto rounded-[var(--radius-card)] bg-surface shadow-[var(--shadow-card)]";
 
 /**
  * Shopify Orders-page metrics strip (one ShopifyQL call, own Suspense boundary).

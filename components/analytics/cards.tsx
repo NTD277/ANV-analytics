@@ -248,7 +248,7 @@ export async function SalesBreakdownCard({ env, qr }: CardProps) {
   const withCompare = Boolean(d.comparison && env.compareLabel);
   return (
     <AnalyticsCard title={t.totalSalesBreakdown} info={t.breakdownInfo}>
-      <div className="-mx-4 overflow-x-auto">
+      <div className="relative -mx-4 overflow-x-auto">
         <table className="w-full border-collapse text-[13px]">
           <caption className="sr-only">{`${t.totalSalesBreakdown}, ${env.rangeLabel}`}</caption>
           <thead>
@@ -476,7 +476,7 @@ export async function AttributedSalesCard({ env, qr }: CardProps) {
   return (
     <AnalyticsCard title={t.salesAttributed} info={t.attributionInfo} headline={formatValue("money", total, env)} aside={t.lastNonDirectClick}>
       {rows.length ? (
-        <div className="-mx-4 overflow-x-auto">
+        <div className="relative -mx-4 overflow-x-auto">
           <table className="w-full border-collapse text-[13px]">
             <caption className="sr-only">{`${t.salesAttributed}, ${env.rangeLabel}`}</caption>
             <thead>
@@ -669,7 +669,7 @@ export async function SessionsByLandingPageCard({ env, qr }: CardProps) {
   return (
     <AnalyticsCard title={t.sessionsByLanding} info={t.landingInfo} headline={formatValue("number", total, env)}>
       {rows.length ? (
-        <div className="-mx-4 overflow-x-auto">
+        <div className="relative -mx-4 overflow-x-auto">
           <table className="w-full border-collapse text-[13px]">
             <caption className="sr-only">{`${t.sessionsByLanding}, ${env.rangeLabel}`}</caption>
             <thead>

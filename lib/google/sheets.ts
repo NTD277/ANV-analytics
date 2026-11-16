@@ -10,6 +10,8 @@ import type { StoreConfig } from "@/lib/stores/repository";
  *   GOOGLE_SHEET_ID                   default spreadsheet: its ID or full URL
  *   SHOPIFY_STORE_<KEY>_SHEET_ID      optional per-store spreadsheet (ID or URL)
  *   SHOPIFY_STORE_<KEY>_SHEET_TAB     optional tab name (default: the store's label / shop name)
+ *   GOOGLE_ORDERS_SHEET_ID            spreadsheet of the Orders export (ID or URL)
+ *   SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID  optional per-store Orders spreadsheet
  *
  * The spreadsheet must be shared with the service account's email as Editor.
  * The private key never leaves this module and is never logged.
@@ -96,12 +98,24 @@ export type SheetSetup =
 
 export type SheetSetupProblem = "account_missing" | "account_invalid" | "sheet_missing" | "sheet_invalid";
 
-/** Where a store's transactions go, or what's missing. `fallbackName` = shop name (used when the store has no label). */
-export function sheetSetupFor(store: StoreConfig, fallbackName: string): SheetSetup {
-  const tab = (store.sheet?.tab || store.label || fallbackName || store.id).trim().slice(0, 100);
+/** What a spreadsheet receives: Order transactions (GOOGLE_SHEET_ID) or Orders (GOOGLE_ORDERS_SHEET_ID). */
+export type SheetDataset = "transactions" | "orders";
+
+/** Environment variable naming the spreadsheet of a dataset (for setup hints). */
+export const SHEET_ID_ENV: Record<SheetDataset, string> = { transactions: "GOOGLE_SHEET_ID", orders: "GOOGLE_ORDERS_SHEET_ID" };
+
+/**
+ * Where a store's transactions (or orders) go, or what's missing. `fallbackName` = shop name (used when the
+ * store has no label). Month tabs are "<base> MM/YY" in both spreadsheets; should the orders spreadsheet be the
+ * transactions one, orders use "<base> Orders" so the two never share a tab.
+ */
+export function sheetSetupFor(store: StoreConfig, fallbackName: string, dataset: SheetDataset = "transactions"): SheetSetup {
+  const base = (store.sheet?.tab || store.label || fallbackName || store.id).trim().slice(0, 100);
   const account = readServiceAccount();
-  const sheetInput = store.sheet?.spreadsheet || process.env.GOOGLE_SHEET_ID;
+  const txnSheet = spreadsheetIdFrom(store.sheet?.spreadsheet || process.env.GOOGLE_SHEET_ID);
+  const sheetInput = dataset === "orders" ? store.ordersSheet?.spreadsheet || process.env.GOOGLE_ORDERS_SHEET_ID : store.sheet?.spreadsheet || process.env.GOOGLE_SHEET_ID;
   const spreadsheetId = spreadsheetIdFrom(sheetInput);
+  const tab = dataset === "orders" && spreadsheetId && spreadsheetId === txnSheet ? `${base} Orders`.slice(0, 100) : base;
   const problems: SheetSetupProblem[] = [];
   if (!account.ok) problems.push(account.reason === "missing" ? "account_missing" : "account_invalid");
   if (!spreadsheetId) problems.push(sheetInput?.trim() ? "sheet_invalid" : "sheet_missing");
@@ -183,7 +197,8 @@ export type SheetsApi = {
   spreadsheetId: string;
   /** Title + tabs of the spreadsheet. */
   getSpreadsheet(): Promise<{ title: string; tabs: SheetTab[] }>;
-  addTab(title: string): Promise<SheetTab>;
+  /** New tab, sized to `size` (default 1000 × 26) — Google counts every grid cell against the 10M-cell limit. */
+  addTab(title: string, size?: { rows: number; cols: number }): Promise<SheetTab>;
   /** Grows a tab by `rows` / `cols` (Sheets refuses writes outside the grid). */
   expand(sheetId: number, add: { rows?: number; cols?: number }): Promise<void>;
   /** Unformatted values of an A1 range (trailing empty rows/cells are omitted by Google). */
@@ -205,10 +220,14 @@ function toSheetsError(status: number, body: GoogleErrorBody | null, account: Se
   }
   if (status === 403) return new SheetsError("sheet_forbidden", `${account.email} can't edit this spreadsheet. ${message}`, status);
   if (status === 404) return new SheetsError("sheet_not_found", message, status);
+  if (/above the limit of [d,.]+ cells/i.test(message)) return new SheetsError("sheet_full", message, status);
   return new SheetsError("google_error", message, status);
 }
 
-/** Sheets API client for one spreadsheet. Retries 429/5xx with backoff and re-mints the token once on 401. */
+/**
+ * Sheets API client for one spreadsheet. Re-mints the token once on 401, retries 5xx briefly and 429 for up to
+ * about a minute (Google's quotas are per minute: 60 reads + 60 writes per service account), honoring Retry-After.
+ */
 export function sheetsClient(account: ServiceAccount, spreadsheetId: string, transport: Partial<SheetsTransport> = {}): SheetsApi {
   const t: SheetsTransport = { ...defaultTransport, ...transport };
   const base = `${t.apiBase}/${encodeURIComponent(spreadsheetId)}`;
@@ -243,7 +262,13 @@ export function sheetsClient(account: ServiceAccount, spreadsheetId: string, tra
         forceToken = true;
         continue;
       }
-      if ((res.status === 429 || res.status >= 500) && attempt < 4) {
+      if (res.status === 429 && attempt < 6) {
+        const after = Number(res.headers.get("retry-after"));
+        const wait = Number.isFinite(after) && after > 0 ? after * 1000 : 1000 * 2 ** attempt; // 1, 2, 4 … 32 s
+        await t.sleep(Math.min(32_000, wait) + Math.floor(Math.random() * 1000));
+        continue;
+      }
+      if (res.status >= 500 && attempt < 4) {
         await t.sleep(Math.min(16_000, 1000 * 2 ** attempt));
         continue;
       }
@@ -269,9 +294,10 @@ export function sheetsClient(account: ServiceAccount, spreadsheetId: string, tra
       );
       return { title: r.properties?.title ?? "", tabs: (r.sheets ?? []).map((s) => toTab(s.properties)) };
     },
-    async addTab(title) {
+    async addTab(title, size) {
+      const gridProperties = { rowCount: Math.max(2, size?.rows ?? 1000), columnCount: Math.max(1, size?.cols ?? 26) };
       const r = await call<{ replies: { addSheet: { properties: Props } }[] }>("POST", ":batchUpdate", {
-        requests: [{ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: 26 } } } }],
+        requests: [{ addSheet: { properties: { title, gridProperties } } }],
       });
       return toTab(r.replies[0].addSheet.properties);
     },

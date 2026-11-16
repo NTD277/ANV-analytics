@@ -192,6 +192,10 @@ export const payoutsMessages = defineMessages({
     sheetErr_payments_inactive: "Shopify Payments isn't active on this store, so it has no Order transactions to export.",
     sheetErr_too_large: "Shopify took too long for this many transactions. Export a shorter date range.",
     sheetErr_google_error: "Google Sheets returned an error: {message}",
+    sheetErr_sheet_full:
+      "The spreadsheet is full (Google allows 10 million cells per file). Create a new spreadsheet, share it with {email} as Editor and put its link in GOOGLE_SHEET_ID (or SHOPIFY_STORE_…_SHEET_ID), then redeploy.",
+    sheetErr_partial: "Time ran out while writing to Google Sheets ({message}). Run the export again to finish — rows already written aren't duplicated.",
+    sheetErr_sheet_wrong_dataset: "Tab “{tab}” holds a different export (orders vs. transactions). Choose another tab.",
     /* export all stores (one month) */
     allButton: "Export all stores",
     allTitle: "Export stores to Google Sheets",
@@ -223,6 +227,7 @@ export const payoutsMessages = defineMessages({
     allReason_future_month: "This month hasn't started yet for this store",
     allReason_sheet_error: "Google Sheets error: {detail}",
     allReason_not_found: "This store is no longer connected",
+    allWarn_history_60_days: "Only the last 60 days of orders are readable (read_all_orders not granted)",
     allTooLarge: "Shopify took too long for this month. Try again, or export fewer stores at once.",
     allFailed: "Couldn't export this store ({message})",
     allNoResult: "No result came back for this store. Try again.",
@@ -417,6 +422,10 @@ export const payoutsMessages = defineMessages({
     sheetErr_payments_inactive: "Store này chưa bật Shopify Payments nên không có giao dịch để xuất.",
     sheetErr_too_large: "Shopify xử lý quá lâu với số giao dịch này. Hãy xuất khoảng ngày ngắn hơn.",
     sheetErr_google_error: "Google Sheets báo lỗi: {message}",
+    sheetErr_sheet_full:
+      "File Google Sheet đã đầy (mỗi file tối đa 10 triệu ô). Tạo một file mới, chia sẻ cho {email} quyền Editor rồi đặt link vào GOOGLE_SHEET_ID (hoặc SHOPIFY_STORE_…_SHEET_ID) và deploy lại.",
+    sheetErr_partial: "Hết thời gian khi đang ghi vào Google Sheets ({message}). Bấm xuất lại để ghi nốt — dòng đã ghi không bị trùng.",
+    sheetErr_sheet_wrong_dataset: "Tab “{tab}” đang chứa loại dữ liệu khác (đơn hàng / giao dịch). Hãy chọn tab khác.",
     /* export all stores (one month) */
     allButton: "Xuất tất cả store",
     allTitle: "Xuất các store ra Google Sheets",
@@ -448,6 +457,7 @@ export const payoutsMessages = defineMessages({
     allReason_future_month: "Store này chưa tới tháng đó",
     allReason_sheet_error: "Google Sheets báo lỗi: {detail}",
     allReason_not_found: "Store này không còn được kết nối",
+    allWarn_history_60_days: "Chỉ đọc được đơn 60 ngày gần nhất (chưa có quyền read_all_orders)",
     allTooLarge: "Shopify xử lý tháng này quá lâu. Thử lại, hoặc xuất ít store hơn mỗi lần.",
     allFailed: "Không xuất được store này ({message})",
     allNoResult: "Không nhận được kết quả cho store này. Thử lại.",

@@ -5,16 +5,19 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import { spreadsheetUrl } from "@/lib/google/sheets";
 import { isLocale } from "@/lib/i18n/config";
 import { adminGraphql, adminRest } from "@/lib/shopify/client";
+import { mapPool } from "@/lib/pool";
+import { DATASETS, parseDataset, STORE_CONCURRENCY, WRITE_DEADLINE_MS } from "@/lib/shopify/sheet-datasets";
 import { loadStoreTargets, publicTarget } from "@/lib/shopify/sheet-stores";
 import type { Gql, RestGet } from "@/lib/shopify/transactions";
-import { monthKey, parseMonth, syncMonth } from "@/lib/shopify/transactions-monthly";
+import { monthKey, parseMonth } from "@/lib/shopify/transactions-monthly";
 
 /**
- * "Export all stores" (Order transactions → Google Sheets, one month, several stores).
+ * "Export all stores" (Order transactions or Orders → Google Sheets, one month, several stores).
+ * `dataset` = "transactions" (default; spreadsheet GOOGLE_SHEET_ID) or "orders" (GOOGLE_ORDERS_SHEET_ID).
  *
- * GET  ?month=YYYY-MM → every connected store: can it be exported, and its month tab ("SOL Footwear 10/26",
- *                       existing or to be created).
- * POST { month: "YYYY-MM", stores: ["<store id>", …] } → upserts that month for each store into its tab
+ * GET  ?month=YYYY-MM&dataset=… → every connected store: can it be exported, and its month tab
+ *                       ("SOL Footwear 10/26", existing or to be created).
+ * POST { month: "YYYY-MM", stores: ["<store id>", …], dataset } → upserts that month for each store into its tab
  *      (created when missing), stores in parallel. NDJSON events, each tagged with the store id:
  *      {"type":"progress","store","phase":"reading"|"writing","rows","tab"} → {"type":"done","store",…} |
  *      {"type":"error","store","code","message"}; finally {"type":"end"}.
@@ -42,8 +45,9 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/export-sh
   if (denied) return denied;
   const month = parseMonth(req.nextUrl.searchParams.get("month"));
   if (!month) return fail("bad_request", "month must be YYYY-MM.", 400);
-  const targets = await loadStoreTargets(month, new Date(now));
-  return Response.json({ month: monthKey(month), stores: targets.map(publicTarget) }, { headers: { "Cache-Control": "no-store" } });
+  const dataset = parseDataset(req.nextUrl.searchParams.get("dataset"));
+  const targets = await loadStoreTargets(month, new Date(now), dataset);
+  return Response.json({ month: monthKey(month), dataset, stores: targets.map(publicTarget) }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/export-sheets">) {
@@ -53,13 +57,14 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/export-s
   const denied = await authorized(req, ctx, started);
   if (denied) return denied;
 
-  const body = (await req.json().catch(() => null)) as { month?: unknown; stores?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { month?: unknown; stores?: unknown; dataset?: unknown } | null;
+  const dataset = parseDataset(body?.dataset);
   const month = parseMonth(typeof body?.month === "string" ? body.month : null);
   if (!month) return fail("bad_request", "month must be YYYY-MM.", 400);
   const wanted = new Set(Array.isArray(body?.stores) ? body.stores.filter((s): s is string => typeof s === "string").slice(0, 100) : []);
   if (!wanted.size) return fail("bad_request", "Choose at least one store.", 400);
 
-  const targets = (await loadStoreTargets(month, new Date(started))).filter((t) => wanted.has(t.id));
+  const targets = (await loadStoreTargets(month, new Date(started), dataset)).filter((t) => wanted.has(t.id));
   if (!targets.length) return fail("bad_request", "None of these stores is connected.", 400);
   const missing = [...wanted].filter((id) => !targets.some((t) => t.id === id)); // removed since the list was loaded
 
@@ -76,48 +81,49 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/export-s
           /* the client went away (cancel() stops the exports) */
         }
       };
-      const deadline = started + 230_000; // leave time for the Google writes
+      const deadline = started + DATASETS[dataset].readMs; // leave time for the Google writes
       for (const id of missing) send({ type: "error", store: id, code: "not_found", message: "This store is no longer connected." });
-      void Promise.all(
-        targets.map(async (t) => {
-          if (!t.run) {
-            send({ type: "error", store: t.id, code: t.reason ?? "error", message: t.detail ?? "" });
-            return;
-          }
-          const run = t.run;
-          const gql: Gql = <T>(query: string, variables?: Record<string, unknown>) => adminGraphql<T>(t.id, query, variables);
-          const rest: RestGet = <T>(path: string) => adminRest<T>(t.id, path);
-          try {
-            const r = await syncMonth({
-              io: { gql, rest, deadline },
-              account: run.account,
-              spreadsheetId: run.spreadsheetId,
-              base: run.base,
-              month,
-              timeZone: run.timeZone,
-              today: run.today,
-              signal: stop.signal,
-              onProgress: (p) => send({ type: "progress", store: t.id, ...p }),
-            });
-            send({
-              type: "done",
-              store: t.id,
-              tab: r.tab,
-              createdTab: r.createdTab,
-              appended: r.appended,
-              updated: r.updated,
-              unchanged: r.unchanged,
-              total: r.total,
-              url: spreadsheetUrl(run.spreadsheetId, r.sheetId),
-            });
-          } catch (e) {
-            const err = e as { code?: string; message?: string };
-            if (err?.code === "cancelled") return;
-            console.error(`[export-sheets] ${t.id} ${monthKey(month)} failed: ${err?.code ?? ""} ${err?.message ?? String(e)}`);
-            send({ type: "error", store: t.id, code: err?.code ?? "error", message: err?.message ?? String(e) });
-          }
-        }),
-      ).finally(() => {
+      // a few stores at a time: they share one Google service account (per-minute quota)
+      void mapPool(targets, STORE_CONCURRENCY, async (t) => {
+        if (!t.run) {
+          send({ type: "error", store: t.id, code: t.reason ?? "error", message: t.detail ?? "" });
+          return;
+        }
+        if (stop.signal.aborted) return; // cancelled while this store was still queued
+        const run = t.run;
+        const gql: Gql = <T>(query: string, variables?: Record<string, unknown>) => adminGraphql<T>(t.id, query, variables);
+        const rest: RestGet = <T>(path: string) => adminRest<T>(t.id, path);
+        try {
+          const r = await DATASETS[dataset].syncMonth({
+            io: { gql, rest, deadline },
+            account: run.account,
+            spreadsheetId: run.spreadsheetId,
+            base: run.base,
+            month,
+            timeZone: run.timeZone,
+            today: run.today,
+            writeDeadline: started + WRITE_DEADLINE_MS,
+            signal: stop.signal,
+            onProgress: (p) => send({ type: "progress", store: t.id, ...p }),
+          });
+          send({
+            type: "done",
+            store: t.id,
+            tab: r.tab,
+            createdTab: r.createdTab,
+            appended: r.appended,
+            updated: r.updated,
+            unchanged: r.unchanged,
+            total: r.total,
+            url: spreadsheetUrl(run.spreadsheetId, r.sheetId),
+          });
+        } catch (e) {
+          const err = e as { code?: string; message?: string };
+          if (err?.code === "cancelled") return;
+          console.error(`[export-sheets] ${dataset} ${t.id} ${monthKey(month)} failed: ${err?.code ?? ""} ${err?.message ?? String(e)}`);
+          send({ type: "error", store: t.id, code: err?.code ?? "error", message: err?.message ?? String(e) });
+        }
+      }).finally(() => {
         send({ type: "end" });
         closed = true;
         try {

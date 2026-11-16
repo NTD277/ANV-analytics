@@ -35,6 +35,8 @@ export type StoreConfig = {
   paypal?: PayPalCredentials;
   /** Google Sheets destination of the transactions "Export to Sheets" (env stores only); monthly=false opts out of the daily cron. */
   sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
+  /** Google Sheets destination of the Orders export (env stores only); monthly=false opts out of the daily cron. */
+  ordersSheet?: { spreadsheet?: string; monthly?: boolean };
   source: "env" | "file";
   createdAt: string;
 };
@@ -172,6 +174,8 @@ type EnvStore = {
   paypal?: { clientId: string; clientSecret: string; sandbox?: boolean };
   /** Spreadsheet ID or URL + tab name for "Export to Sheets". */
   sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
+  /** Spreadsheet ID or URL for the Orders export (default GOOGLE_ORDERS_SHEET_ID). */
+  ordersSheet?: { spreadsheet?: string; monthly?: boolean };
 };
 
 let envCache: { raw: string; stores: StoreConfig[] } | null = null;
@@ -181,7 +185,8 @@ let envCache: { raw: string; stores: StoreConfig[] } | null = null;
  *   SHOPIFY_STORE_<KEY>_DOMAIN, SHOPIFY_STORE_<KEY>_CLIENT_ID, SHOPIFY_STORE_<KEY>_CLIENT_SECRET
  *   optional: SHOPIFY_STORE_<KEY>_LABEL, SHOPIFY_STORE_<KEY>_LOGIN_EMAIL, SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID,
  *             SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_SECRET, SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX=1,
- *             SHOPIFY_STORE_<KEY>_SHEET_ID, SHOPIFY_STORE_<KEY>_SHEET_TAB (Google Sheets export)
+ *             SHOPIFY_STORE_<KEY>_SHEET_ID, SHOPIFY_STORE_<KEY>_SHEET_TAB, SHOPIFY_STORE_<KEY>_SHEET_MONTHLY (Google Sheets export)
+ *             SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID, SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY (Orders → Google Sheets)
  * Legacy/alternative: SHOPIFY_STORES = JSON array of EnvStore.
  */
 function collectPrefixedEnvStores(): EnvStore[] {
@@ -208,6 +213,10 @@ function collectPrefixedEnvStores(): EnvStore[] {
       sheet:
         env("SHEET_ID") || env("SHEET_TAB") || env("SHEET_MONTHLY")
           ? { spreadsheet: env("SHEET_ID"), tab: env("SHEET_TAB"), monthly: !/^(0|false|off|no)$/i.test(env("SHEET_MONTHLY") ?? "") }
+          : undefined,
+      ordersSheet:
+        env("ORDERS_SHEET_ID") || env("ORDERS_SHEET_MONTHLY")
+          ? { spreadsheet: env("ORDERS_SHEET_ID"), monthly: !/^(0|false|off|no)$/i.test(env("ORDERS_SHEET_MONTHLY") ?? "") }
           : undefined,
     });
   }
@@ -248,6 +257,7 @@ function readEnvStores(): StoreConfig[] {
         ? { clientId: s.paypal.clientId, clientSecret: s.paypal.clientSecret, sandbox: Boolean(s.paypal.sandbox) }
         : undefined,
       sheet: s.sheet ? { spreadsheet: s.sheet.spreadsheet, tab: s.sheet.tab, monthly: s.sheet.monthly } : undefined,
+      ordersSheet: s.ordersSheet ? { spreadsheet: s.ordersSheet.spreadsheet, monthly: s.ordersSheet.monthly } : undefined,
       source: "env",
       createdAt: "1970-01-01T00:00:00.000Z",
     });

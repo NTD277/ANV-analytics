@@ -1,0 +1,73 @@
+import { io } from "next/cache";
+import type { NextRequest } from "next/server";
+import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
+import { isLocale } from "@/lib/i18n/config";
+import { adminGraphql } from "@/lib/shopify/client";
+import { exportOrdersCsv, ordersExportFileName, parseOrdersExportParams } from "@/lib/shopify/orders-export";
+import { getStoreStatus } from "@/lib/shopify/status";
+import type { Gql } from "@/lib/shopify/transactions";
+import { getStore } from "@/lib/stores/repository";
+
+/**
+ * GET /[lang]/s/[store]/orders/export — orders as Shopify's "orders_export.csv" (79 columns, one row per line item).
+ *
+ * Query: scope=current|all|search|dates, format=excel|plain, the orders page's params (view, q, payment, fulfillment,
+ * status, delivery, return, channel, risk, tag, range/from/to, sort, dir, after|before), efrom/eto=YYYY-MM-DD
+ * (dates scope, shop timezone, inclusive). Streams the header immediately, then one page of orders at a time.
+ * Never cached. Without read_all_orders Shopify only returns the last 60 days.
+ */
+
+export const maxDuration = 300;
+
+function text(body: string, status: number): Response {
+  return new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store]/orders/export">) {
+  await io(); // the clock reads below are per request
+  const started = Date.now();
+  // Re-verify the session: proxy.ts is only an optimistic gate.
+  if (!(await verifySessionToken(req.cookies.get(SESSION_COOKIE)?.value, started))) return text("Unauthorized", 401);
+
+  const { lang, store } = await ctx.params;
+  if (!isLocale(lang) || !(await getStore(store))) return text("Not found", 404);
+  const status = await getStoreStatus(store);
+  if (!status.ok) return text(`Store is not ready (${status.code}).`, 409);
+  const timeZone = status.shop.ianaTimezone || "UTC";
+
+  const parsed = parseOrdersExportParams(req.nextUrl.searchParams, { timeZone, now: new Date(started) });
+  if (!parsed.ok) return text(parsed.message, 400);
+  const { request, span } = parsed;
+  const fileName = ordersExportFileName(store, span, request.scope, request.today);
+
+  const gql: Gql = <T>(query: string, variables?: Record<string, unknown>) => adminGraphql<T>(store, query, variables);
+  const rows = exportOrdersCsv({ gql, deadline: started + 280_000 }, request);
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { value, done } = await rows.next();
+        if (done) controller.close();
+        else controller.enqueue(encoder.encode(value));
+      } catch (e) {
+        const err = e as { code?: string; message?: string };
+        console.error(`[orders-export] ${store} scope=${request.scope} failed: ${err?.code ?? ""} ${err?.message ?? String(e)}`);
+        controller.error(e);
+      }
+    },
+    async cancel() {
+      await rows.return(undefined);
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${fileName}"`,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}

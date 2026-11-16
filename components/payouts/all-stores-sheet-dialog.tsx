@@ -5,7 +5,7 @@ import { useUrlState } from "@/components/client/url-state";
 import { Banner, Button } from "@/components/ui/primitives";
 import { groupByAdmin, hasAdminEmails } from "@/lib/admin-groups";
 import { fmt } from "@/lib/i18n/config";
-import { ExportModal, IconUpload, Spinner } from "./export-dialog";
+import { DialogError, ExportModal, IconUpload, Spinner } from "./export-dialog";
 
 /**
  * "Export all stores" button + modal: pick a month and the connected stores, then each store's Order
@@ -44,6 +44,7 @@ export type AllStoresLabels = Record<
   | "allReason_future_month"
   | "allReason_sheet_error"
   | "allReason_not_found"
+  | "allWarn_history_60_days"
   | "allTooLarge"
   | "allFailed"
   | "allNoResult"
@@ -67,6 +68,7 @@ type StoreInfo = {
   eligible: boolean;
   reason: string | null;
   detail: string | null;
+  warning?: string | null;
   tab: string | null;
   tabExists: boolean;
   url: string | null;
@@ -93,10 +95,13 @@ export function AllStoresSheetDialog({
   months,
   locale,
   account,
+  dataset = "transactions",
   labels: t,
 }: {
   /** Route Handler path, e.g. "/en/export-sheets". */
   endpoint: string;
+  /** What is exported: Order transactions (default) or Orders — each has its own spreadsheet. */
+  dataset?: "transactions" | "orders";
   /** "YYYY-MM": the page's Month filter, else this month. */
   defaultMonth: string;
   /** Newest first. */
@@ -138,17 +143,17 @@ export function AllStoresSheetDialog({
     const seq = ++loadSeq.current;
     setList({ state: "loading" });
     try {
-      const res = await fetch(`${endpoint}?month=${encodeURIComponent(m)}`, { cache: "no-store" });
-      if (res.status === 401 || res.redirected) throw new Error(t.exportUnauthorized);
+      const res = await fetch(`${endpoint}?month=${encodeURIComponent(m)}&dataset=${dataset}`, { cache: "no-store" });
+      if (res.status === 401 || res.redirected) throw new DialogError(t.exportUnauthorized);
       const body = (await res.json().catch(() => null)) as { stores?: StoreInfo[] } | null;
       if (seq !== loadSeq.current) return;
-      if (!res.ok || !body?.stores) throw new Error(t.allListFailed);
+      if (!res.ok || !body?.stores) throw new DialogError(t.allListFailed);
       const eligible = body.stores.filter((s) => s.eligible).map((s) => s.id);
       setSelected(new Set(keep ? eligible.filter((id) => keep.has(id)) : eligible));
       setList({ state: "ready", stores: body.stores });
     } catch (e) {
       if (seq !== loadSeq.current) return;
-      setList({ state: "error", message: e instanceof Error && e.message && e.message !== "Failed to fetch" ? e.message : t.allListFailed });
+      setList({ state: "error", message: e instanceof DialogError ? e.message : t.allListFailed });
     }
   }
 
@@ -210,16 +215,16 @@ export function AllStoresSheetDialog({
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ month, stores: ids }),
+        body: JSON.stringify({ month, stores: ids, dataset }),
         signal: ac.signal,
         cache: "no-store",
       });
-      if (res.status === 401 || res.redirected) throw new Error(t.exportUnauthorized);
+      if (res.status === 401 || res.redirected) throw new DialogError(t.exportUnauthorized);
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { message?: string } | null;
-        throw new Error(body?.message ? `${t.exportFailed} (${body.message})` : t.exportFailed);
+        throw new DialogError(body?.message ? `${t.exportFailed} (${body.message})` : t.exportFailed);
       }
-      if (!res.body || !(res.headers.get("content-type") ?? "").includes("ndjson")) throw new Error(t.exportFailed);
+      if (!res.body || !(res.headers.get("content-type") ?? "").includes("ndjson")) throw new DialogError(t.exportFailed);
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";
       let ended = false;
@@ -240,9 +245,9 @@ export function AllStoresSheetDialog({
           else if (e.type === "error") setRows((r) => ({ ...r, [e.store]: { kind: "error", message: errorText(e.code, e.message, tabOf(e.store)) } }));
         }
       }
-      if (!ended) throw new Error(t.exportFailed);
+      if (!ended) throw new DialogError(t.exportFailed);
     } catch (e) {
-      if (!ac.signal.aborted) setFailure(e instanceof Error && e.message && e.message !== "Failed to fetch" ? e.message : t.exportFailed);
+      if (!ac.signal.aborted) setFailure(e instanceof DialogError ? e.message : t.exportFailed);
     } finally {
       // Stores without a final result: cancelled by the user, or nothing came back for them.
       const cancelled = ac.signal.aborted;
@@ -300,6 +305,9 @@ export function AllStoresSheetDialog({
             </span>
           ) : null}
           {reason ? <span className="text-[#8e0b21]">{reason}</span> : null}
+          {s.eligible && s.warning ? (
+            <span className="text-badge-warning-ink">{(t as Record<string, string>)[`allWarn_${s.warning}`] ?? s.warning}</span>
+          ) : null}
           <RowProgress row={row} labels={t} nf={nf} />
         </div>
       </li>

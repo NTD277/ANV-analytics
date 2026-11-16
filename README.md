@@ -24,6 +24,9 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | `SHOPIFY_STORE_<KEY>_SHEET_TAB` | | Tuỳ chọn: tên tab. Mặc định = `LABEL` của store (vd. `SOL Footwear`); tab tháng = tên này + ` MM/YY` |
 | `CRON_SECRET` | cho export tự động | Chuỗi ngẫu nhiên ≥ 16 ký tự (Sensitive). Bật export tự động theo tháng lúc 00:00 UTC |
 | `SHOPIFY_STORE_<KEY>_SHEET_MONTHLY` | | `0` = không export tự động store này |
+| `GOOGLE_ORDERS_SHEET_ID` | cho Xuất đơn hàng ra Sheets | ID hoặc link của **một Google Sheet riêng cho đơn hàng** (share quyền Editor cho service account). Xem [Xuất đơn hàng](#xuất-đơn-hàng-orders) |
+| `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID` | | Tuỳ chọn: file Sheet đơn hàng riêng cho store này (ghi đè `GOOGLE_ORDERS_SHEET_ID`) |
+| `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY` | | `0` = không tự động xuất đơn hàng của store này |
 | `GOOGLE_SHEET_MONTH_FORMAT` | | `MM/YY` hoặc `MM/YYYY` cho tab tháng mới (mặc định: theo các tab tháng đang có) |
 | `DEMO_STORE` | | `1` = thêm "Demo store" dữ liệu giả (chỉ dùng local, **không** đặt trên Vercel) |
 
@@ -35,7 +38,7 @@ Trên Vercel: Settings → Environment Variables → dán cả khối `.env` →
 
 1. Vào admin của **chính store đó** → Settings → Apps → Develop apps → **Build apps in Dev Dashboard** (app và store phải cùng tổ chức, nếu không sẽ lỗi `shop_not_permitted`).
 2. Create app → tạo **Version** với các scope (chỉ cần quyền đọc):
-   `read_orders`, `read_all_orders`, `read_customers`, `read_reports`, `read_shopify_payments_accounts`, `read_shopify_payments_payouts`.
+   `read_orders`, `read_all_orders`, `read_customers`, `read_reports`, `read_shopify_payments_accounts`, `read_shopify_payments_payouts`, `read_products`, `read_payment_terms` (2 quyền cuối chỉ dùng cho cột Lineitem compare at price và Payment Terms của file export đơn hàng; thiếu thì các cột đó để trống).
    ⚠️ **Không** thêm `read_shopify_payments` (cần Shopify duyệt → tạo version bị lỗi).
    App URL có thể để `https://shopify.dev/apps/default-app-home`. Release.
 3. Installs → Install app → chọn store.
@@ -74,6 +77,23 @@ Cài đặt (một lần):
 4. Biến môi trường: `GOOGLE_SERVICE_ACCOUNT_JSON` = toàn bộ nội dung file JSON (Vercel: đánh dấu Sensitive), `GOOGLE_SHEET_ID` = link sheet. Tên tab mặc định = `SHOPIFY_STORE_<KEY>_LABEL` → đặt tên tab trong sheet giống label (vd. `SOL Footwear`, `Halo Sneaker`), hoặc đặt `SHOPIFY_STORE_<KEY>_SHEET_TAB`. Redeploy.
 
 Trên Vercel dán nguyên nội dung file JSON (nhiều dòng cũng được). Trong `.env.local`, cách chắc chắn nhất là dùng base64 trên một dòng: `node -e "console.log(Buffer.from(require('fs').readFileSync('key.json')).toString('base64'))"` → `GOOGLE_SERVICE_ACCOUNT_JSON=<chuỗi base64>`.
+
+## Xuất đơn hàng (Orders)
+
+Trang **Đơn hàng** có các nút giống trang Order transactions:
+
+- **Bộ lọc Tháng** (cạnh bộ lọc ngày): chọn 1 tháng → danh sách và cả 3 nút xuất đều theo tháng đó.
+- **Xuất file**: CSV **đúng định dạng "Export orders" của Shopify** (79 cột, mỗi sản phẩm 1 dòng; thông tin đơn nằm ở dòng đầu của đơn, các dòng sau chỉ có Name, Email, Created at, các cột Lineitem, Vendor, Lineitem discount). Phạm vi: trang hiện tại / tất cả đơn / các đơn khớp bộ lọc (kể cả tab Chưa giao, Chưa thanh toán…) / theo khoảng ngày (ngày tạo đơn, múi giờ store). Định dạng "CSV thuần" giống hệt file Shopify (không BOM, xuống dòng LF); "CSV cho Excel" thêm BOM + CRLF.
+  - Đã so từng ô với file export thật của Shopify cho cùng các đơn: trùng hết, trừ **Paid at** (của app sớm hơn 1–2 giây: app lấy giờ capture/sale, Shopify lấy giờ cập nhật đơn), **Lineitem compare at price** của đơn thuộc market khác (app lấy giá so sánh gốc của variant) và vài cột POS (Employee, Location, Device ID, Receipt Number — để trống).
+- **Xuất ra Sheets**: ghi đơn vào một tab của file Sheet đơn hàng (`GOOGLE_ORDERS_SHEET_ID`), cùng bố cục với file CSV + cột cuối `Lineitem ID` để xuất lại không bị trùng: dòng đã có được cập nhật (thanh toán, giao hàng, hoàn tiền…), đơn mới thêm xuống dưới, cột bạn tự thêm giữ nguyên (cách khớp cột như [Export to Google Sheets](#export-to-google-sheets)). Số tiền / số lượng là số (cộng được bằng `SUM`; vì thông tin đơn chỉ ở dòng đầu nên cộng cột Total không bị trùng).
+- **Xuất tất cả store**: chọn tháng + chọn store (nhóm theo email login) → mỗi store ghi vào tab `<tên store> MM/YY` trong file Sheet đơn hàng, chưa có thì tự tạo.
+- **Tự động mỗi ngày 00:00 UTC**: `/api/cron/orders-sheets` (Vercel Cron, cùng `CRON_SECRET`) cập nhật đơn của tháng hiện tại (10 ngày đầu tháng chạy thêm tháng trước) vào tab `<tên store> MM/YY`. Tắt cho 1 store: `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY=0`. Chạy tay / điền tháng cũ: `curl -H "Authorization: Bearer $CRON_SECRET" "https://<domain>/api/cron/orders-sheets?store=<store-id>&month=2026-10"`.
+
+Lưu ý:
+
+- Đơn hàng dùng **file Google Sheet riêng** vì rất nhiều ô: một store ~5.500 đơn/tháng ≈ 14.000 dòng × 80 cột ≈ 1,1 triệu ô/tháng, mà mỗi file Google Sheet tối đa 10 triệu ô. Khi file gần đầy, tạo file mới và đổi `GOOGLE_ORDERS_SHEET_ID` (hoặc đặt `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID` cho store lớn). Nếu để `GOOGLE_ORDERS_SHEET_ID` trùng `GOOGLE_SHEET_ID`, tab đơn hàng tự đặt tên `<tên store> Orders MM/YY` để không đè tab giao dịch.
+- Chưa có quyền `read_all_orders` thì Shopify chỉ trả đơn **60 ngày gần nhất**: tháng cũ hơn sẽ thiếu đơn (hộp thoại Xuất tất cả store có ghi chú).
+- Cài đặt: tạo một Google Sheet mới → Share cho email service account quyền **Editor** → đặt `GOOGLE_ORDERS_SHEET_ID` = link sheet → redeploy.
 
 ## Chạy local
 

@@ -45,13 +45,19 @@ export type ExportLabels = Record<
 >;
 
 export type ExportScope = "current" | "all" | "search" | "dates";
+
+/**
+ * An error the dialogs raise themselves, already worded for the user. Anything else (a dropped connection,
+ * "network error", "Load failed" …) is shown as the dialog's own localized failure message.
+ */
+export class DialogError extends Error {}
 type Format = "excel" | "plain";
 type Status = { kind: "idle" } | { kind: "running"; rows: number } | { kind: "done"; rows: number } | { kind: "error"; message: string };
 
 /** What every export dialog needs to offer the scopes. */
 export type ScopeContext = {
-  /** Rows on the current page and whether more pages exist (for "N+ items matching your search"). */
-  currentCount: number;
+  /** Items matching the page's filters, null when unknown ("N+ items matching your search"). */
+  currentCount: number | null;
   hasMore: boolean;
   filtersActive: boolean;
   /** Today in the shop timezone (calendar max). */
@@ -62,18 +68,23 @@ export type ScopeContext = {
   month: string | null;
 };
 
-/** Filter / sort / cursor params copied from the page URL into the export request. */
-const FILTER_KEYS = ["type", "payout_status", "range", "from", "to", "dir"];
+/** Filter / sort params copied from the Order transactions page URL into the export request (default). */
+export const TXN_FILTER_KEYS: readonly string[] = ["type", "payout_status", "range", "from", "to", "dir"];
 
 /**
  * Export request params: the page's filters and sort (+ its cursor for "current"), the scope and the date span.
  * `pageSearch` is the page URL's query AS IT WAS WHEN THE DIALOG OPENED (useOpenSnapshot), so a navigation
  * committing while the dialog is open can't make the rows disagree with what the dialog was set up for.
  */
-export function exportParams(scope: ExportScope, range: CalendarRangeValue, pageSearch: string): URLSearchParams {
+export function exportParams(
+  scope: ExportScope,
+  range: CalendarRangeValue,
+  pageSearch: string,
+  filterKeys: readonly string[] = TXN_FILTER_KEYS,
+): URLSearchParams {
   const page = new URLSearchParams(pageSearch);
   const params = new URLSearchParams();
-  for (const k of FILTER_KEYS) page.getAll(k).forEach((v) => params.append(k, v));
+  for (const k of filterKeys) page.getAll(k).forEach((v) => params.append(k, v));
   if (scope === "current") {
     for (const k of ["after", "before"]) {
       const v = page.get(k);
@@ -155,9 +166,10 @@ export function ScopeFieldset({
   const nf = new Intl.NumberFormat(ctx.locale);
   const dateFmt = new Intl.DateTimeFormat(ctx.locale, { dateStyle: "medium", timeZone: "UTC" });
   const showDate = (d: string) => dateFmt.format(new Date(`${d}T00:00:00Z`));
-  const searchLabel = !ctx.filtersActive
-    ? t.scopeSearchNone
-    : fmt(ctx.hasMore ? t.scopeSearchMore : t.scopeSearch, { count: nf.format(ctx.currentCount) });
+  const searchLabel =
+    !ctx.filtersActive || ctx.currentCount == null
+      ? t.scopeSearchNone
+      : fmt(ctx.hasMore ? t.scopeSearchMore : t.scopeSearch, { count: nf.format(ctx.currentCount) });
   return (
     <fieldset disabled={disabled} className="flex flex-col">
       <legend className="mb-1.5 text-[13px] font-medium text-ink">{t.exportSection}</legend>
@@ -261,7 +273,20 @@ export function ExportModal({
   );
 }
 
-export function ExportDialog({ labels: t, exportUrl, ...ctx }: ScopeContext & { exportUrl: string; labels: ExportLabels }) {
+export function ExportDialog({
+  labels: t,
+  exportUrl,
+  filterKeys = TXN_FILTER_KEYS,
+  fallbackFileName = "payment_transactions_export.csv",
+  ...ctx
+}: ScopeContext & {
+  exportUrl: string;
+  labels: ExportLabels;
+  /** Page URL params that are filters/sort (copied into the export request). */
+  filterKeys?: readonly string[];
+  /** Used when the response has no file name. */
+  fallbackFileName?: string;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const abort = useRef<AbortController | null>(null);
   const scope = useExportScope(ctx.filtersActive, ctx.month);
@@ -289,7 +314,7 @@ export function ExportDialog({ labels: t, exportUrl, ...ctx }: ScopeContext & { 
       setStatus({ kind: "error", message: t.exportBadRequest });
       return;
     }
-    const params = exportParams(scope.scope, scope.range, page.get());
+    const params = exportParams(scope.scope, scope.range, page.get(), filterKeys);
     params.set("format", format);
 
     const ac = new AbortController();
@@ -299,20 +324,24 @@ export function ExportDialog({ labels: t, exportUrl, ...ctx }: ScopeContext & { 
       const res = await fetch(`${exportUrl}?${params}`, { signal: ac.signal, cache: "no-store" });
       const type = res.headers.get("content-type") ?? "";
       // An expired session is redirected to the login page by the proxy (fetch follows it) or rejected with 401.
-      if (res.status === 401 || res.redirected) throw new Error(t.exportUnauthorized);
-      if (res.status === 400) throw new Error(t.exportBadRequest);
-      if (!res.ok || !res.body || !type.includes("text/csv")) throw new Error(t.exportFailed);
+      if (res.status === 401 || res.redirected) throw new DialogError(t.exportUnauthorized);
+      if (res.status === 400) throw new DialogError(t.exportBadRequest);
+      if (!res.ok || !res.body || !type.includes("text/csv")) throw new DialogError(t.exportFailed);
       const reader = res.body.getReader();
       const chunks: BlobPart[] = [];
       let lines = 0;
+      let quoted = false; // a line break inside a quoted cell (a multi-line note) isn't a new row
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         chunks.push(value as Uint8Array<ArrayBuffer>);
-        for (let i = 0; i < value.length; i++) if (value[i] === 10) lines++;
+        for (let i = 0; i < value.length; i++) {
+          if (value[i] === 34) quoted = !quoted;
+          else if (value[i] === 10 && !quoted) lines++;
+        }
         setStatus({ kind: "running", rows: Math.max(0, lines - 1) });
       }
-      const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "payment_transactions_export.csv";
+      const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? fallbackFileName;
       const url = URL.createObjectURL(new Blob(chunks, { type: "text/csv;charset=utf-8" }));
       const a = document.createElement("a");
       a.href = url;
@@ -324,7 +353,7 @@ export function ExportDialog({ labels: t, exportUrl, ...ctx }: ScopeContext & { 
       setStatus({ kind: "done", rows: Math.max(0, lines - 1) });
     } catch (e) {
       if (ac.signal.aborted) setStatus({ kind: "idle" });
-      else setStatus({ kind: "error", message: e instanceof Error && e.message && e.message !== "Failed to fetch" ? e.message : t.exportFailed });
+      else setStatus({ kind: "error", message: e instanceof DialogError ? e.message : t.exportFailed });
     } finally {
       if (abort.current === ac) abort.current = null;
     }

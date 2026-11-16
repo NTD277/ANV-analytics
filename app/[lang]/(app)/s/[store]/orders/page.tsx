@@ -1,26 +1,35 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import { ClearFilters, FilterPill, SearchField } from "@/components/client/filters";
+import { MonthFilter } from "@/components/client/month-filter";
 import { RefreshButton } from "@/components/client/refresh-button";
 import { PendingArea } from "@/components/client/url-state";
 import { DateRangeControl } from "@/components/date-range-control";
+import { orderAllStoresLabels, orderExportLabels, orderSheetLabels } from "@/components/orders/export-labels";
 import { OrderSortMenu } from "@/components/orders/sort-menu";
 import { enumLabel } from "@/components/orders/status";
 import { TagFilter } from "@/components/orders/tag-filter";
+import { AllStoresSheetDialog } from "@/components/payouts/all-stores-sheet-dialog";
+import { ExportDialog } from "@/components/payouts/export-dialog";
+import { SheetExportDialog, type SheetInfo } from "@/components/payouts/sheet-export-dialog";
 import { StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { hrefWith, ViewTabs } from "@/components/ui/nav";
-import { Banner, Card, Page, Skeleton, SkeletonTable } from "@/components/ui/primitives";
-import { formatRangeLabel, resolveRange, todayInZone, type RangePreset } from "@/lib/date-range";
+import { Banner, Button, Card, Page, Skeleton, SkeletonTable } from "@/components/ui/primitives";
+import { formatMonthLabel, formatRangeLabel, monthBounds, monthOfResolved, recentMonths, resolveRange, todayInZone, type RangePreset } from "@/lib/date-range";
+import { SHEET_ID_ENV, sheetSetupFor, spreadsheetUrl, type SheetSetupProblem } from "@/lib/google/sheets";
+import { fmt, intlLocale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { dates } from "@/lib/i18n/messages/dates";
 import { ordersMessages, type OrdersMessages } from "@/lib/i18n/messages/orders";
+import { payoutsMessages } from "@/lib/i18n/messages/payouts";
 import {
   buildOrdersSearchQuery,
   countOrders,
   hasActiveFilters,
   listOrders,
   ORDER_FILTER_PARAMS,
+  ORDER_LIST_PARAMS,
   ORDER_VIEWS,
   parseOrderFilters,
   PAYMENT_FILTERS,
@@ -29,10 +38,15 @@ import {
   SORT_DEFAULT_DIR,
   SORT_FIELDS,
   type ListOrdersArgs,
+  type OrderCount,
   type SortField,
 } from "@/lib/shopify/orders";
 import type { DataResult } from "@/lib/shopify/result";
-import { loadStoreContext } from "@/lib/store-context";
+import { isDemoStore } from "@/lib/shopify/demo";
+import { DATASETS } from "@/lib/shopify/sheet-datasets";
+import { monthFormat, monthOf, monthTabName } from "@/lib/shopify/transactions-monthly";
+import { loadStoreContext, type StoreContext } from "@/lib/store-context";
+import { getStore } from "@/lib/stores/repository";
 import { OrderMetricsBar, OrderMetricsSkeleton } from "./order-metrics";
 import { OrdersTable } from "./orders-table";
 
@@ -53,6 +67,10 @@ import { OrdersTable } from "./orders-table";
  *   range=<preset>|custom&from=&to=            created_at in the shop timezone (absent = all time)
  *   sort=created_at|number|updated_at|customer|total|items|payment|fulfillment|destination  &dir=asc|desc
  *   after=<cursor> | before=<cursor>           cursor pagination (50 per page)
+ *
+ * Header actions like Order transactions: Export all stores (Google Sheets, one month per store), Export to
+ * Sheets (this store, orders spreadsheet) and Export (Shopify's orders_export.csv layout). The Month filter sets
+ * range=custom for one calendar month; the export dialogs then default to that month.
  */
 export async function generateMetadata({ params }: PageProps<"/[lang]/s/[store]/orders">): Promise<Metadata> {
   const { lang, store } = await params;
@@ -79,6 +97,12 @@ const DATE_PRESETS: readonly RangePreset[] = [
   "month_to_date",
   "year_to_date",
 ];
+
+/** Months offered by the Month filter (newest first). */
+const MONTHS_SHOWN = 24;
+
+/** Page URL params copied into an export request (the cursor is added for "Current page" only). */
+const EXPORT_FILTER_KEYS: readonly string[] = ORDER_LIST_PARAMS.filter((k) => k !== "after" && k !== "before");
 
 const SORT_DIR_LABELS: Record<SortField, "date" | "number" | "text"> = {
   created_at: "date",
@@ -108,6 +132,10 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
   const range = filters.range ? resolveRange(filters.range, ctx.timeZone, now, { range: "last_30_days", compare: "none" }) : null;
   const query = buildOrdersSearchQuery(filters, range);
   const filtered = hasActiveFilters(filters);
+  // Month filter: the last MONTHS_SHOWN months, plus an older month the URL already selects.
+  const month = monthOfResolved(range);
+  const months = recentMonths(today, MONTHS_SHOWN);
+  if (month && !months.includes(month)) months.push(month);
   const path = `${ctx.base}/orders`;
   const features = status.features;
 
@@ -145,7 +173,39 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
   const metricsLabel = !range ? t.metricToday : range.preset === "custom" ? formatRangeLabel(range.from, range.to, lang) : dates[lang][range.preset];
 
   return (
-    <Page title={t.title} actions={<RefreshButton storeId={ctx.storeId} label={c.refresh} pendingLabel={c.refreshing} />} wide>
+    <Page
+      title={t.title}
+      wide
+      actions={
+        <>
+          <RefreshButton storeId={ctx.storeId} label={c.refresh} pendingLabel={c.refreshing} />
+          {/* the demo store has no export fixtures */}
+          {isDemoStore(ctx.store) ? null : (
+            <Suspense
+              fallback={
+                <>
+                  <Button disabled>{orderAllStoresLabels(lang).allButton}</Button>
+                  <Button disabled>{orderSheetLabels(lang).sheetButton}</Button>
+                  <Button variant="primary" disabled>
+                    {orderExportLabels(lang).exportButton}
+                  </Button>
+                </>
+              }
+            >
+              <ExportAction
+                ctx={ctx}
+                count={count}
+                today={today}
+                // a view tab (Unfulfilled …) narrows the list too: "orders matching your search" exports it
+                filtersActive={filtered || filters.view !== "all"}
+                month={month}
+                months={months}
+              />
+            </Suspense>
+          )}
+        </>
+      }
+    >
       {!features.allOrders ? (
         <Banner tone="info" title={t.historyBannerTitle}>
           {t.historyBannerBody}
@@ -175,6 +235,12 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
             <OrderSortMenu label={t.sortLabel} fields={sortFields} value={filters.sort} dir={filters.dir} />
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            <MonthFilter
+              label={t.filterMonth}
+              options={months.map((m) => ({ value: m, label: formatMonthLabel(m, lang), ...monthBounds(m)! }))}
+              selected={month}
+              clearLabel={c.clear}
+            />
             <DateRangeControl lang={lang} range={range} today={today} allowAll presets={DATE_PRESETS} />
             <FilterPills t={t} filters={filters} clearLabel={c.clear} />
             {filtered ? <ClearFilters params={[...ORDER_FILTER_PARAMS]} label={t.clearAll} /> : null}
@@ -197,6 +263,99 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
         </PendingArea>
       </Card>
     </Page>
+  );
+}
+
+/** Where Orders "Export to Sheets" writes for this store, as the client may see it (no key material). */
+async function orderSheetInfo(ctx: StoreContext, today: string): Promise<SheetInfo> {
+  const config = await getStore(ctx.storeId);
+  const shopName = ctx.status.ok ? ctx.status.shop.name : ctx.name;
+  const setup = config ? sheetSetupFor(config, shopName, "orders") : null;
+  if (setup?.ok) {
+    return {
+      configured: true,
+      tab: setup.tab,
+      url: spreadsheetUrl(setup.spreadsheetId),
+      account: setup.account.email,
+      missing: [],
+      // Provisional spelling; the dialog's tab list (GET …/orders/sheet) returns the real tab name.
+      autoTab: config && DATASETS.orders.monthly(config) ? monthTabName(setup.tab, monthOf(today), monthFormat()) : null,
+    };
+  }
+  const p = payoutsMessages[ctx.lang];
+  const names: Record<SheetSetupProblem, string> = {
+    account_missing: "GOOGLE_SERVICE_ACCOUNT_JSON",
+    account_invalid: fmt(p.sheetInvalid, { name: "GOOGLE_SERVICE_ACCOUNT_JSON" }),
+    sheet_missing: SHEET_ID_ENV.orders,
+    sheet_invalid: fmt(p.sheetInvalid, { name: SHEET_ID_ENV.orders }),
+  };
+  return {
+    configured: false,
+    tab: setup?.tab ?? ctx.name,
+    url: setup?.spreadsheetId ? spreadsheetUrl(setup.spreadsheetId) : null,
+    account: setup?.accountEmail ?? null,
+    missing: (setup?.problems ?? ["account_missing", "sheet_missing"]).map((x) => names[x]),
+    autoTab: null,
+  };
+}
+
+/** Export all stores · Export to Sheets · Export — the same three as on Order transactions, for orders. */
+async function ExportAction({
+  ctx,
+  count,
+  today,
+  filtersActive,
+  month,
+  months,
+}: {
+  ctx: StoreContext;
+  /** Orders matching the page's filters ("N orders matching your search"). */
+  count: Promise<DataResult<OrderCount>>;
+  today: string;
+  filtersActive: boolean;
+  /** Month filter ("YYYY-MM"): the dialogs default to that month. */
+  month: string | null;
+  /** The Month filter's options (newest first; includes an older month the URL selects). */
+  months: string[];
+}): Promise<ReactNode> {
+  const [res, sheet] = await Promise.all([count, orderSheetInfo(ctx, today)]);
+  const scope = {
+    currentCount: res.ok ? res.data.count : null, // unknown: the option is shown without a number
+    hasMore: res.ok && res.data.precision === "AT_LEAST",
+    filtersActive,
+    today,
+    locale: intlLocale[ctx.lang],
+    month,
+  };
+  const labels = orderExportLabels(ctx.lang);
+  return (
+    <>
+      <AllStoresSheetDialog
+        endpoint={`/${ctx.lang}/export-sheets`}
+        dataset="orders"
+        defaultMonth={month ?? today.slice(0, 7)}
+        months={months.map((m) => ({ value: m, label: formatMonthLabel(m, ctx.lang) }))}
+        locale={intlLocale[ctx.lang]}
+        account={sheet.account}
+        labels={orderAllStoresLabels(ctx.lang)}
+      />
+      <SheetExportDialog
+        sheetUrl={`${ctx.base}/orders/sheet`}
+        storageKey={`orderSheetTab:${ctx.storeId}`}
+        sheet={sheet}
+        labels={labels}
+        sheetLabels={orderSheetLabels(ctx.lang)}
+        filterKeys={EXPORT_FILTER_KEYS}
+        {...scope}
+      />
+      <ExportDialog
+        exportUrl={`${ctx.base}/orders/export`}
+        labels={labels}
+        filterKeys={EXPORT_FILTER_KEYS}
+        fallbackFileName="orders_export.csv"
+        {...scope}
+      />
+    </>
   );
 }
 

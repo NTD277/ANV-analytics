@@ -193,6 +193,8 @@ export const connectMessages = defineMessages({
     scope_read_reports: "Analytics and the store comparison (ShopifyQL)",
     scope_read_shopify_payments_accounts: "Shopify Payments account and balance",
     scope_read_shopify_payments_payouts: "Payouts and balance transactions",
+    scope_read_products: "Compare-at prices in the orders export",
+    scope_read_payment_terms: "Payment terms in the orders export (B2B)",
     writeScopes:
       "The app also has write access ({scopes}). The dashboard only reads data, so you can remove write scopes in a new version.",
 
@@ -351,6 +353,8 @@ export const connectMessages = defineMessages({
     scope_read_reports: "Phân tích và so sánh cửa hàng (ShopifyQL)",
     scope_read_shopify_payments_accounts: "Tài khoản và số dư Shopify Payments",
     scope_read_shopify_payments_payouts: "Các khoản thanh toán (payout) và giao dịch số dư",
+    scope_read_products: "Giá so sánh (compare at price) trong file export đơn hàng",
+    scope_read_payment_terms: "Điều khoản thanh toán trong file export đơn hàng (B2B)",
     writeScopes:
       "App còn có quyền ghi ({scopes}). Dashboard chỉ đọc dữ liệu, nên bạn có thể bỏ các scope ghi trong version mới.",
 

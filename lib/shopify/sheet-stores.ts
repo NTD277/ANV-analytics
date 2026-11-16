@@ -1,18 +1,22 @@
 import "server-only";
-import { todayInZone } from "@/lib/date-range";
+import { addDays, todayInZone } from "@/lib/date-range";
 import { sheetSetupFor, sheetsClient, spreadsheetUrl, type ServiceAccount } from "@/lib/google/sheets";
 import { isDemoStore } from "@/lib/shopify/demo";
 import { getStoreStatus } from "@/lib/shopify/status";
 import { listStores } from "@/lib/stores/repository";
-import { monthKey, resolveMonthTab, type Month } from "./transactions-monthly";
+import { DATASETS, ORDER_HISTORY_DAYS, type SheetDataset } from "./sheet-datasets";
+import { monthKey, monthSpan, resolveMonthTab, type Month } from "./transactions-monthly";
 
 /**
  * "Export all stores": every connected store with where its month goes ("<store> MM/YY") and whether it can be
- * exported. Shared by the dialog's store list (GET) and the export itself (POST), both in
- * app/[lang]/(app)/export-sheets/route.ts.
+ * exported — for Order transactions or for Orders (each has its own spreadsheet). Shared by the dialog's store
+ * list (GET) and the export itself (POST), both in app/[lang]/(app)/export-sheets/route.ts.
  */
 
 export type StoreReason = "store_not_ready" | "payments_scopes" | "payments_inactive" | "not_configured" | "future_month" | "sheet_error";
+
+/** Exportable, but not everything will be there. */
+export type StoreWarning = "history_60_days";
 
 /** What the dialog may see about a store (no key material). */
 export type StoreTargetInfo = {
@@ -25,6 +29,7 @@ export type StoreTargetInfo = {
   reason: StoreReason | null;
   /** Shopify's / Google's explanation for `reason` (status code, error message). */
   detail: string | null;
+  warning: StoreWarning | null;
   /** The month's tab: the existing one, else the name it will be created with. */
   tab: string | null;
   tabExists: boolean;
@@ -37,7 +42,7 @@ export type StoreTarget = StoreTargetInfo & {
   run: { account: ServiceAccount; spreadsheetId: string; base: string; timeZone: string; today: string } | null;
 };
 
-export async function loadStoreTargets(month: Month, now: Date): Promise<StoreTarget[]> {
+export async function loadStoreTargets(month: Month, now: Date, dataset: SheetDataset = "transactions"): Promise<StoreTarget[]> {
   const stores = (await listStores()).filter((s) => !isDemoStore(s));
   const targets: StoreTarget[] = await Promise.all(
     stores.map(async (store): Promise<StoreTarget> => {
@@ -49,6 +54,7 @@ export async function loadStoreTargets(month: Month, now: Date): Promise<StoreTa
         eligible: false,
         reason: null,
         detail: null,
+        warning: null,
         tab: null,
         tabExists: false,
         url: null,
@@ -57,22 +63,26 @@ export async function loadStoreTargets(month: Month, now: Date): Promise<StoreTa
       const status = await getStoreStatus(store.id);
       if (!status.ok) return { ...base, reason: "store_not_ready", detail: status.code };
       const named = { ...base, name: store.label || status.shop.name || store.domain };
-      if (!status.features.paymentsScopes) return { ...named, reason: "payments_scopes" };
-      if (!status.features.payments) return { ...named, reason: "payments_inactive" }; // scopes granted, account not activated
-      const setup = sheetSetupFor(store, status.shop.name);
+      const blocked = DATASETS[dataset].blocked(status);
+      if (blocked) return { ...named, reason: blocked.reason };
+      const setup = sheetSetupFor(store, status.shop.name, dataset);
       if (!setup.ok) return { ...named, reason: "not_configured", detail: setup.problems.join(", ") };
       const timeZone = status.shop.ianaTimezone || "UTC";
       const today = todayInZone(timeZone, now);
       if (monthKey(month) > today.slice(0, 7)) return { ...named, reason: "future_month", detail: today };
+      // Without read_all_orders Shopify hides orders older than 60 days: that month's tab would miss some.
+      const partial =
+        dataset === "orders" && !status.features.allOrders && monthSpan(month, today).from < addDays(today, -(ORDER_HISTORY_DAYS - 1));
       return {
         ...named,
         eligible: true,
+        warning: partial ? "history_60_days" : null,
         run: { account: setup.account, spreadsheetId: setup.spreadsheetId, base: setup.tab, timeZone, today },
       };
     }),
   );
 
-  // One tab lookup per spreadsheet (stores usually share GOOGLE_SHEET_ID).
+  // One tab lookup per spreadsheet (stores usually share one).
   const bySheet = new Map<string, StoreTarget[]>();
   for (const t of targets) if (t.run) bySheet.set(t.run.spreadsheetId, [...(bySheet.get(t.run.spreadsheetId) ?? []), t]);
   await Promise.all(
@@ -88,7 +98,8 @@ export async function loadStoreTargets(month: Month, now: Date): Promise<StoreTa
         }
       } catch (e) {
         const err = e as { code?: string; message?: string };
-        for (const t of group) Object.assign(t, { eligible: false, reason: "sheet_error", detail: `${err?.code ?? "error"}: ${err?.message ?? String(e)}`, run: null });
+        for (const t of group)
+          Object.assign(t, { eligible: false, reason: "sheet_error", detail: `${err?.code ?? "error"}: ${err?.message ?? String(e)}`, warning: null, run: null });
       }
     }),
   );

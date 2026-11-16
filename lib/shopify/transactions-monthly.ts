@@ -1,8 +1,9 @@
 import "server-only";
+import { lockSheetTab, syncRowsToSheet, type SheetRow, type SheetSchema, type SyncResult } from "@/lib/google/sheet-sync";
 import { sheetsClient, SheetsError, type SheetsApi } from "@/lib/google/sheets";
 import { EMPTY_SEARCH } from "./transactions";
 import { exportTransactionRows, type ExportIO, type ExportRequest } from "./transactions-export";
-import { lockSheetTab, syncRowsToSheet, toSheetRow, type SheetRow, type SyncResult } from "./transactions-sheet";
+import { toSheetRow, TRANSACTIONS_SHEET } from "./transactions-sheet";
 
 /**
  * Automatic monthly export: one tab per store and month ("SOL Footwear 11/2026"), refreshed by the daily cron
@@ -104,11 +105,7 @@ export function monthSpan(m: Month, today: string): { from: string; to: string }
 
 export type MonthSyncResult = SyncResult & { month: string; total: number; span: { from: string; to: string } };
 
-/**
- * Upserts every transaction of `month` into its tab (created when missing).
- * `io.deadline` stops reading Shopify in time; the tab is locked against a concurrent manual export.
- */
-export async function syncMonth(opts: {
+export type MonthSyncArgs = {
   io: ExportIO;
   account: Parameters<typeof sheetsClient>[0];
   spreadsheetId: string;
@@ -122,40 +119,75 @@ export async function syncMonth(opts: {
   signal?: AbortSignal;
   /** Rows read from Shopify so far, then rows being written to the sheet. */
   onProgress?: (event: { phase: "reading" | "writing"; rows: number; tab: string }) => void;
-}): Promise<MonthSyncResult> {
-  const { month, today, timeZone } = opts;
+  /** Stop writing to Google once this timestamp (ms) has passed (throws `partial`; a re-run finishes the tab). */
+  writeDeadline?: number;
+  /**
+   * Daily cron, previous month during its grace days: the dataset may read only rows changed lately, since the
+   * in-month runs already wrote the rest (Orders do; transactions always read the whole month).
+   */
+  incremental?: boolean;
+};
+
+/**
+ * Upserts every row of `month` into its tab (created when missing), for any dataset: `read` yields the
+ * month's rows (shop-local days, capped at today) page by page, `schema` is the tab layout.
+ * `io.deadline` stops reading Shopify in time; the tab is locked against a concurrent manual export.
+ */
+export async function syncMonthTab(
+  opts: MonthSyncArgs & {
+    schema: SheetSchema;
+    read: (span: { from: string; to: string }, ctx: { tabExists: boolean }) => AsyncIterable<SheetRow[]>;
+  },
+): Promise<MonthSyncResult> {
+  const { month, today } = opts;
   if (monthKey(month) > today.slice(0, 7)) throw new SheetsError("bad_request", `${monthKey(month)} is in the future.`);
   const api = opts.api ?? sheetsClient(opts.account, opts.spreadsheetId);
   const book = await api.getSpreadsheet();
-  const tab = resolveMonthTab(book.tabs, opts.base, month).title;
+  const resolved = resolveMonthTab(book.tabs, opts.base, month);
+  const tab = resolved.title;
   const release = lockSheetTab(opts.spreadsheetId, tab);
   if (!release) throw new SheetsError("busy", `Another export to tab "${tab}" is still running.`);
   try {
     const span = monthSpan(month, today);
-    const request: ExportRequest = {
-      scope: "dates",
-      format: "plain",
-      search: EMPTY_SEARCH,
-      reverse: false,
-      after: null,
-      before: null,
-      dates: span,
-      timeZone,
-      today,
-      pageSize: 250,
-    };
     const rows: SheetRow[] = [];
     opts.onProgress?.({ phase: "reading", rows: 0, tab });
     const cancelled = () => new SheetsError("cancelled", "The export was cancelled.");
-    for await (const page of exportTransactionRows(opts.io, request)) {
+    for await (const page of opts.read(span, { tabExists: resolved.exists })) {
       if (opts.signal?.aborted) throw cancelled(); // closes the generator: no more Shopify pages
-      for (const r of page) rows.push(toSheetRow(r));
+      rows.push(...page);
       opts.onProgress?.({ phase: "reading", rows: rows.length, tab });
     }
     if (opts.signal?.aborted) throw cancelled(); // never create or write a tab for a cancelled run
-    const result = await syncRowsToSheet(api, tab, rows, { onPhase: (_, n) => opts.onProgress?.({ phase: "writing", rows: n, tab }) });
+    const result = await syncRowsToSheet(api, tab, rows, opts.schema, {
+      book,
+      deadline: opts.writeDeadline,
+      onPhase: (_, n) => opts.onProgress?.({ phase: "writing", rows: n, tab }),
+    });
     return { ...result, month: monthKey(month), total: rows.length, span };
   } finally {
     release();
   }
+}
+
+/** Order transactions of `month` → "<label> MM/YY". */
+export function syncMonth(opts: MonthSyncArgs): Promise<MonthSyncResult> {
+  return syncMonthTab({
+    ...opts,
+    schema: TRANSACTIONS_SHEET,
+    read: async function* (span) {
+      const request: ExportRequest = {
+        scope: "dates",
+        format: "plain",
+        search: EMPTY_SEARCH,
+        reverse: false,
+        after: null,
+        before: null,
+        dates: span,
+        timeZone: opts.timeZone,
+        today: opts.today,
+        pageSize: 250,
+      };
+      for await (const page of exportTransactionRows(opts.io, request)) yield page.map(toSheetRow);
+    },
+  });
 }

@@ -33,6 +33,34 @@ export const ordersMessages = defineMessages({
     tagAdd: "Add",
     tagRemove: "Remove tag {tag}",
     clearAll: "Clear all",
+    filterMonth: "Month",
+    /* export (CSV, Google Sheets, all stores) */
+    exportButton: "Export",
+    exportTitle: "Export orders",
+    scopeAll: "All orders",
+    scopeSearch: "{count} orders matching your search",
+    scopeSearchMore: "{count}+ orders matching your search",
+    scopeSearchNone: "Orders matching your search",
+    scopeDates: "Orders by date",
+    exportItems: "Export orders",
+    sheetTitle: "Export orders to Google Sheets",
+    sheetHowItWorks:
+      "One row per line item, in the layout of Shopify's order export (order details on each order's first row). Exporting again updates the rows already in the tab — payment, fulfillment, refunds — and adds new orders below; columns you added yourself are left alone.",
+    sheetAuto: "Automatic: every day at 00:00 UTC, all of this month's orders are updated in tab “{tab}”.",
+    sheetSetupHint:
+      "Set {vars} in the environment variables (see README) — orders go to their own spreadsheet. Share that spreadsheet with the service account's email as Editor.",
+    sheetErr_not_configured: "Google Sheets isn't connected for orders yet. Set GOOGLE_ORDERS_SHEET_ID (and GOOGLE_SERVICE_ACCOUNT_JSON), then redeploy.",
+    sheetErr_sheet_not_found: "Google can't find the orders spreadsheet. Check GOOGLE_ORDERS_SHEET_ID (or SHOPIFY_STORE_…_ORDERS_SHEET_ID).",
+    sheetErr_too_large: "Shopify took too long for this many orders. Export a shorter date range.",
+    sheetErr_sheet_no_header:
+      "Row 1 of tab “{tab}” is empty but the tab has data below it. Put the column names in row 1 (Name, Created at, Lineitem name, Lineitem quantity, Total …), or choose another tab.",
+    sheetErr_sheet_no_columns: "Tab “{tab}” has none of the order export's columns in row 1 (Name, Created at, Lineitem name, Total …). Choose another tab or an empty one.",
+    sheetErr_sheet_full:
+      "The orders spreadsheet is full (Google allows 10 million cells per file). Create a new spreadsheet, share it with {email} as Editor and put its link in GOOGLE_ORDERS_SHEET_ID (or SHOPIFY_STORE_…_ORDERS_SHEET_ID), then redeploy.",
+    allTitle: "Export orders of all stores to Google Sheets",
+    allHint:
+      "Each store's orders created in the month go to that store's month tab in the orders spreadsheet (named like “SOL Footwear 10/26”); a missing tab is created. One row per line item: orders already there are updated, new ones are added below. Cancel stops the stores that are still reading from Shopify.",
+    allTooLarge: "Shopify took too long for this month's orders. Try again, or export fewer stores at once.",
     sortLabel: "Sort by",
     sortOldest: "Oldest to newest",
     sortNewest: "Newest to oldest",
@@ -278,6 +306,34 @@ export const ordersMessages = defineMessages({
     tagAdd: "Thêm",
     tagRemove: "Bỏ thẻ {tag}",
     clearAll: "Xoá tất cả",
+    filterMonth: "Tháng",
+    /* export (CSV, Google Sheets, all stores) */
+    exportButton: "Xuất file",
+    exportTitle: "Xuất đơn hàng",
+    scopeAll: "Tất cả đơn hàng",
+    scopeSearch: "{count} đơn khớp với bộ lọc",
+    scopeSearchMore: "{count}+ đơn khớp với bộ lọc",
+    scopeSearchNone: "Các đơn khớp với bộ lọc",
+    scopeDates: "Đơn theo khoảng ngày",
+    exportItems: "Xuất đơn hàng",
+    sheetTitle: "Xuất đơn hàng ra Google Sheets",
+    sheetHowItWorks:
+      "Mỗi sản phẩm 1 dòng, đúng bố cục file export đơn hàng của Shopify (thông tin đơn nằm ở dòng đầu của mỗi đơn). Xuất lại sẽ cập nhật các dòng đã có — thanh toán, giao hàng, hoàn tiền — và thêm đơn mới xuống dưới; cột bạn tự thêm được giữ nguyên.",
+    sheetAuto: "Tự động: mỗi ngày lúc 00:00 UTC, toàn bộ đơn hàng của tháng này được cập nhật vào tab “{tab}”.",
+    sheetSetupHint:
+      "Khai báo {vars} trong biến môi trường (xem README) — đơn hàng ghi vào một file Google Sheet riêng. Chia sẻ file đó cho email của service account với quyền Editor.",
+    sheetErr_not_configured: "Chưa kết nối Google Sheets cho đơn hàng. Khai báo GOOGLE_ORDERS_SHEET_ID (và GOOGLE_SERVICE_ACCOUNT_JSON) rồi deploy lại.",
+    sheetErr_sheet_not_found: "Google không tìm thấy file Sheet đơn hàng. Kiểm tra GOOGLE_ORDERS_SHEET_ID (hoặc SHOPIFY_STORE_…_ORDERS_SHEET_ID).",
+    sheetErr_too_large: "Shopify xử lý quá lâu với từng này đơn. Hãy xuất khoảng ngày ngắn hơn.",
+    sheetErr_sheet_no_header:
+      "Dòng 1 của tab “{tab}” đang trống nhưng bên dưới có dữ liệu. Hãy điền tên cột ở dòng 1 (Name, Created at, Lineitem name, Lineitem quantity, Total …), hoặc chọn tab khác.",
+    sheetErr_sheet_no_columns: "Dòng 1 của tab “{tab}” không có cột nào của file export đơn hàng (Name, Created at, Lineitem name, Total …). Hãy chọn tab khác hoặc một tab trống.",
+    sheetErr_sheet_full:
+      "File Sheet đơn hàng đã đầy (mỗi file tối đa 10 triệu ô). Tạo một file mới, chia sẻ cho {email} quyền Editor rồi đặt link vào GOOGLE_ORDERS_SHEET_ID (hoặc SHOPIFY_STORE_…_ORDERS_SHEET_ID) và deploy lại.",
+    allTitle: "Xuất đơn hàng các store ra Google Sheets",
+    allHint:
+      "Đơn hàng tạo trong tháng của từng store được ghi vào tab tháng của store đó trong file Sheet đơn hàng (đặt tên kiểu “SOL Footwear 10/26”); chưa có tab thì tự tạo. Mỗi sản phẩm 1 dòng: đơn đã có được cập nhật, đơn mới được thêm xuống dưới. Bấm Huỷ sẽ dừng các store còn đang đọc từ Shopify.",
+    allTooLarge: "Shopify xử lý đơn của tháng này quá lâu. Thử lại, hoặc xuất ít store hơn mỗi lần.",
     sortLabel: "Sắp xếp theo",
     sortOldest: "Cũ nhất trước",
     sortNewest: "Mới nhất trước",

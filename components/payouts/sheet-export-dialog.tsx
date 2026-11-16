@@ -12,6 +12,8 @@ import {
   useExportScope,
   useOpenSnapshot,
   type ExportLabels,
+  DialogError,
+  TXN_FILTER_KEYS,
   type ScopeContext,
 } from "./export-dialog";
 
@@ -111,8 +113,11 @@ export function SheetExportDialog({
   sheet,
   labels: t,
   sheetLabels: s,
+  filterKeys = TXN_FILTER_KEYS,
   ...ctx
 }: ScopeContext & {
+  /** Page URL params that are filters/sort (copied into the export request). */
+  filterKeys?: readonly string[];
   /** Route Handler path, e.g. "/en/s/sol/payouts/transactions/sheet". */
   sheetUrl: string;
   /** localStorage key remembering the picked tab (per store). */
@@ -148,7 +153,7 @@ export function SheetExportDialog({
     setTabs({ state: "loading" });
     try {
       const res = await fetch(month ? `${sheetUrl}?month=${encodeURIComponent(month)}` : sheetUrl, { cache: "no-store" });
-      if (res.status === 401 || res.redirected) throw new Error(t.exportUnauthorized);
+      if (res.status === 401 || res.redirected) throw new DialogError(t.exportUnauthorized);
       const body = (await res.json().catch(() => null)) as {
         tabs?: TabInfo[];
         defaultTab?: string;
@@ -159,7 +164,7 @@ export function SheetExportDialog({
         message?: string;
       } | null;
       if (seq !== loadSeq.current) return; // a newer open/reload superseded this one
-      if (!res.ok || !body?.tabs) throw new Error(errorText(body?.code, body?.message, sheet.tab));
+      if (!res.ok || !body?.tabs) throw new DialogError(errorText(body?.code, body?.message, sheet.tab));
       const list = body.tabs;
       const defaultTab = body.defaultTab || sheet.tab;
       const monthTab = list.find((x) => body.monthTab && x.title === body.monthTab)?.title;
@@ -174,7 +179,7 @@ export function SheetExportDialog({
       setTabs({ state: "ready", list, defaultTab, autoTab: body.autoTab ?? null, newMonthTab });
     } catch (e) {
       if (seq !== loadSeq.current) return;
-      setTabs({ state: "error", message: e instanceof Error && e.message && e.message !== "Failed to fetch" ? e.message : t.exportFailed });
+      setTabs({ state: "error", message: e instanceof DialogError ? e.message : t.exportFailed });
     }
   }
 
@@ -222,7 +227,7 @@ export function SheetExportDialog({
         });
         return true;
       case "error":
-        throw new Error(errorText(event.code, event.message));
+        throw new DialogError(errorText(event.code, event.message));
     }
   }
 
@@ -239,17 +244,17 @@ export function SheetExportDialog({
       const res = await fetch(sheetUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ params: exportParams(scope.scope, scope.range, page.get()).toString(), tab }),
+        body: JSON.stringify({ params: exportParams(scope.scope, scope.range, page.get(), filterKeys).toString(), tab }),
         signal: ac.signal,
         cache: "no-store",
       });
       // An expired session is redirected to the login page by the proxy (fetch follows it) or rejected with 401.
-      if (res.status === 401 || res.redirected) throw new Error(t.exportUnauthorized);
+      if (res.status === 401 || res.redirected) throw new DialogError(t.exportUnauthorized);
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as { code?: string; message?: string } | null;
-        throw new Error(errorText(body?.code, body?.message));
+        throw new DialogError(errorText(body?.code, body?.message));
       }
-      if (!res.body || !(res.headers.get("content-type") ?? "").includes("ndjson")) throw new Error(t.exportFailed);
+      if (!res.body || !(res.headers.get("content-type") ?? "").includes("ndjson")) throw new DialogError(t.exportFailed);
       const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";
       let finished = false;
@@ -264,10 +269,10 @@ export function SheetExportDialog({
           if (line) finished = apply(JSON.parse(line) as ServerEvent) || finished;
         }
       }
-      if (!finished) throw new Error(t.exportFailed);
+      if (!finished) throw new DialogError(t.exportFailed);
     } catch (e) {
       if (ac.signal.aborted) setStatus({ kind: "idle" });
-      else setStatus({ kind: "error", message: e instanceof Error && e.message && e.message !== "Failed to fetch" ? e.message : t.exportFailed });
+      else setStatus({ kind: "error", message: e instanceof DialogError ? e.message : t.exportFailed });
     } finally {
       if (abort.current === ac) abort.current = null;
     }

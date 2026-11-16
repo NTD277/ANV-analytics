@@ -54,6 +54,9 @@ export const RECOMMENDED_SCOPES = [
   "read_reports",
   "read_shopify_payments_accounts",
   "read_shopify_payments_payouts",
+  // Orders export: Lineitem compare at price (variant) and Payment Terms columns; without them those cells stay empty.
+  "read_products",
+  "read_payment_terms",
 ] as const;
 
 export function hasScope(scopes: string[], scope: string): boolean {

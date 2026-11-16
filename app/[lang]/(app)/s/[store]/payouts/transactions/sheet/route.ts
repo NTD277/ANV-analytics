@@ -10,6 +10,7 @@ import { getStoreStatus } from "@/lib/shopify/status";
 import type { Gql, RestGet } from "@/lib/shopify/transactions";
 import { exportTransactionRows, parseExportParams } from "@/lib/shopify/transactions-export";
 import { monthKey, monthlyAutoEnabled, monthOf, monthOfTabName, parseMonth, resolveMonthTab } from "@/lib/shopify/transactions-monthly";
+import { WRITE_DEADLINE_MS } from "@/lib/shopify/sheet-datasets";
 import { lockSheetTab, syncRowsToSheet, toSheetRow, type SheetRow } from "@/lib/shopify/transactions-sheet";
 import { todayInZone } from "@/lib/date-range";
 import { getStore } from "@/lib/stores/repository";
@@ -145,7 +146,11 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store
           if (cancelled) return;
           const api = sheetsClient(setup.account, setup.spreadsheetId);
           // Once writing starts it finishes even if the dialog is closed (a later export repairs any gap anyway).
-          const result = await syncRowsToSheet(api, tab, rows, { allowCreate, onPhase: (_, n) => send({ type: "writing", rows: n }) });
+          const result = await syncRowsToSheet(api, tab, rows, {
+            allowCreate,
+            deadline: started + WRITE_DEADLINE_MS,
+            onPhase: (_, n) => send({ type: "writing", rows: n }),
+          });
           send({ type: "done", ...result, total: rows.length, url: spreadsheetUrl(setup.spreadsheetId, result.sheetId) });
         } catch (e) {
           const err = e as { code?: string; message?: string };
