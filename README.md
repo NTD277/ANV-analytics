@@ -116,7 +116,7 @@ Trang **PayPal** (store có `PAYPAL_CLIENT_ID` / `_SECRET`) có 3 nút giống t
 
 - Các store có **cùng `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL`** (hoặc cùng `PAYPAL_CLIENT_ID`) được coi là dùng chung một tài khoản PayPal. Chỉ cần 1 store trong nhóm có `PAYPAL_CLIENT_ID` / `_SECRET`; các store còn lại dùng chung thông tin đó.
 - Giao dịch thuộc store nào: Shopify gửi **payment ID của đơn** làm **Invoice ID** bên PayPal, nên giao dịch (thanh toán, phí, hoàn tiền, tạm giữ / giải phóng) thuộc store có đơn PayPal (cổng `paypal` hoặc `Credit & Debit Card by PayPal`) mang payment ID đó.
-- Trang PayPal của mỗi store chỉ hiện giao dịch của store đó; nút **Xem toàn bộ tài khoản PayPal** (`?view=account`) hiện mọi giao dịch, kể cả rút tiền về ngân hàng, đổi ngoại tệ và các khoản không thuộc store nào. Thẻ **Tiền theo từng store** chia tiền trong khoảng ngày theo store. Số dư là của cả tài khoản.
+- Trang PayPal của mỗi store chỉ hiện giao dịch của store đó; nút **Xem toàn bộ tài khoản PayPal** (`?view=account`) hiện mọi giao dịch, kể cả rút tiền về ngân hàng, đổi ngoại tệ và các khoản không thuộc store nào. (Các thẻ Số dư PayPal, Tiền theo từng store và Hoạt động theo loại đang được ẩn theo yêu cầu; code vẫn giữ trong `account-section.tsx`.)
 - Xuất file / Xuất ra Sheets / Xuất tất cả store / cron: mỗi store chỉ ghi giao dịch của nó (Xuất file ở chế độ "toàn bộ tài khoản" thì xuất hết).
 - Chưa có `read_all_orders` thì chỉ khớp được đơn 60 ngày gần nhất: giao dịch của đơn cũ hơn sẽ không hiện ở store nào.
 

@@ -132,8 +132,7 @@ export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp
 
   return (
     <>
-      <SummaryCard rows={rows} lang={ctx.lang} />
-
+      {/* "Activity by event" (PaypalSummaryCard) is hidden at the user's request (2026-11-16) */}
       <Card padded={false}>
         <div className="flex flex-wrap items-center gap-2 border-b border-line p-2">
           <FilterPill
@@ -292,7 +291,8 @@ export async function PaypalStoreSplit({ ctx, sp, range }: { ctx: StoreContext; 
   );
 }
 
-function SummaryCard({ rows, lang }: { rows: PaypalTxn[]; lang: Locale }) {
+/** "Activity by event": totals per event group. Not shown at the moment (see PaypalActivity). */
+export function PaypalSummaryCard({ rows, lang }: { rows: PaypalTxn[]; lang: Locale }) {
   const t = paypalMessages[lang];
   const groups = EVENT_GROUPS.flatMap((g) =>
     totalsByCurrency(

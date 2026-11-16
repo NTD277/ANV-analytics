@@ -18,7 +18,7 @@ import { parsePaypalView } from "@/lib/paypal/attribution";
 import { isDemoStore } from "@/lib/shopify/demo";
 import { loadStoreContext } from "@/lib/store-context";
 import { listStores } from "@/lib/stores/repository";
-import { PaypalActivity, PaypalBalancesCard, PaypalSetupCard, PaypalStoreSplit, PaypalWithdrawalsCard } from "./account-section";
+import { PaypalActivity, PaypalSetupCard, PaypalWithdrawalsCard } from "./account-section";
 import { PaypalExportAction, PaypalExportActionSkeleton } from "./export-action";
 
 /**
@@ -119,37 +119,22 @@ async function PaypalView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
                   </Link>
                 </Banner>
               ) : null}
-              <div className={storeView && shared ? "grid gap-4" : "grid gap-4 md:grid-cols-2"}>
+              {/*
+                Hidden at the user's request (2026-11-16): the PayPal balance (PaypalBalancesCard), "Money by store"
+                (PaypalStoreSplit) and "Activity by event" (SummaryCard in PaypalActivity) — the components are kept.
+                Withdrawals belong to the account, not to one of the stores sharing it: whole-account view only.
+              */}
+              {storeView && shared ? null : (
                 <Suspense fallback={<StatsSkeleton count={2} />}>
-                  <PaypalBalancesCard ctx={ctx} />
+                  <PaypalWithdrawalsCard ctx={ctx} range={range} />
                 </Suspense>
-                {/* withdrawals belong to the account, not to one of the stores sharing it */}
-                {storeView && shared ? null : (
-                  <Suspense fallback={<StatsSkeleton count={2} />}>
-                    <PaypalWithdrawalsCard ctx={ctx} range={range} />
-                  </Suspense>
-                )}
-              </div>
-              {shared ? (
-                <Suspense
-                  fallback={
-                    <Card padded={false}>
-                      <SkeletonTable rows={Math.min(shared.length, 6)} cols={7} />
-                    </Card>
-                  }
-                >
-                  <PaypalStoreSplit ctx={ctx} sp={sp} range={range} />
-                </Suspense>
-              ) : null}
+              )}
               <Suspense
                 fallback={
-                  <>
-                    <StatsSkeleton count={4} />
-                    <Card padded={false}>
-                      <FiltersSkeleton />
-                      <SkeletonTable rows={10} cols={8} />
-                    </Card>
-                  </>
+                  <Card padded={false}>
+                    <FiltersSkeleton />
+                    <SkeletonTable rows={10} cols={8} />
+                  </Card>
                 }
               >
                 <PaypalActivity ctx={ctx} sp={sp} range={range} />
