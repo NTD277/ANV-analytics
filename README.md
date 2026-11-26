@@ -9,6 +9,7 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | Biến | Bắt buộc | Ghi chú |
 |---|---|---|
 | `APP_PASSWORD` | ✅ | Mật khẩu đăng nhập app, **tối thiểu 12 ký tự** — nên là chuỗi ngẫu nhiên dài (cùng lệnh tạo như `APP_SECRET`), không phải tên store + năm. Ngắn hơn → đăng nhập bị tắt. Đổi mật khẩu + redeploy = đăng xuất mọi người. Vercel: đánh dấu **Sensitive** |
+| `APP_PASSWORD_SUPERADMIN` | | Mật khẩu super admin, nhập ở **cùng ô đăng nhập**: đăng nhập bằng mật khẩu này mới thấy mục **Tài khoản PayPal**; đăng nhập bằng `APP_PASSWORD` thì mục này bị ẩn hoàn toàn. **Tối thiểu 12 ký tự** và **khác** `APP_PASSWORD`; chưa đặt / ngắn hơn / trùng → không ai thấy mục này. Xem [Mật khẩu super admin](#mật-khẩu-super-admin-mục-tài-khoản-paypal). Vercel: **Sensitive** |
 | `APP_SECRET` | ✅ | Chuỗi ngẫu nhiên **tối thiểu 32 ký tự**: ký cookie đăng nhập **và** mã hoá `data/stores.json` (store lưu từ trang Connect, chỉ local / VPS). Ngắn hơn → đăng nhập bị tắt. Đừng đổi chỉ để đăng xuất mọi người (xem [Bảo mật đăng nhập](#bảo-mật-đăng-nhập)). Tạo: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
 | `SESSION_VERSION` | | Tuỳ chọn (mặc định `1`). Tăng lên (`2`, `3`, …) rồi redeploy để đăng xuất mọi phiên đang mở mà không phải đổi mật khẩu |
 | `SHOPIFY_STORE_<KEY>_DOMAIN` | ✅ / store | Domain `xxx.myshopify.com` (không dùng tên miền riêng) |
@@ -31,6 +32,9 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | `GOOGLE_PAYPAL_SHEET_ID` | cho Xuất PayPal ra Sheets | ID hoặc link của **một Google Sheet riêng cho PayPal** (share quyền Editor cho service account). Xem [Xuất giao dịch PayPal](#xuất-giao-dịch-paypal) |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID` | | Tuỳ chọn: file Sheet PayPal riêng cho store này (ghi đè `GOOGLE_PAYPAL_SHEET_ID`) |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY` | | `0` = không tự động xuất PayPal của store này |
+| `SHOPIFY_STORE_<KEY>_PAYPAL_ACCOUNT_SHEET_MONTHLY` | | `0` = không tự động xuất tab của **tài khoản PayPal** mà store này dùng (đặt ở bất kỳ store nào dùng tài khoản đó). Xem [Tài khoản PayPal](#tài-khoản-paypal-toàn-bộ-giao-dịch-của-tài-khoản) |
+| `PAYPAL_ACCOUNT_<KEY>_EMAIL` / `_CLIENT_ID` / `_CLIENT_SECRET` | | Một **tài khoản PayPal khai báo riêng, không cần gắn store Shopify**. Xem [Thêm tài khoản PayPal không gắn store](#thêm-tài-khoản-paypal-không-gắn-store) |
+| `PAYPAL_ACCOUNT_<KEY>_SANDBOX` / `_SHEET_ID` / `_SHEET_MONTHLY` | | Tuỳ chọn: `1` nếu sandbox / file Sheet riêng cho tài khoản này / `0` = không tự động xuất |
 | `GOOGLE_SHEET_MONTH_FORMAT` | | `MM/YY` hoặc `MM/YYYY` cho tab tháng mới (mặc định: theo các tab tháng đang có) |
 | `DEMO_STORE` | | `1` = thêm "Demo store" dữ liệu giả (chỉ dùng local, **không** đặt trên Vercel) |
 
@@ -116,9 +120,52 @@ Trang **PayPal** (store có `PAYPAL_CLIENT_ID` / `_SECRET`) có 3 nút giống t
 
 - Các store có **cùng `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL`** (hoặc cùng `PAYPAL_CLIENT_ID`) được coi là dùng chung một tài khoản PayPal. Chỉ cần 1 store trong nhóm có `PAYPAL_CLIENT_ID` / `_SECRET`; các store còn lại dùng chung thông tin đó.
 - Giao dịch thuộc store nào: Shopify gửi **payment ID của đơn** làm **Invoice ID** bên PayPal, nên giao dịch (thanh toán, phí, hoàn tiền, tạm giữ / giải phóng) thuộc store có đơn PayPal (cổng `paypal` hoặc `Credit & Debit Card by PayPal`) mang payment ID đó.
-- Trang PayPal của mỗi store chỉ hiện giao dịch của store đó; nút **Xem toàn bộ tài khoản PayPal** (`?view=account`) hiện mọi giao dịch, kể cả rút tiền về ngân hàng, đổi ngoại tệ và các khoản không thuộc store nào. (Các thẻ Số dư PayPal, Tiền theo từng store và Hoạt động theo loại đang được ẩn theo yêu cầu; code vẫn giữ trong `account-section.tsx`.)
-- Xuất file / Xuất ra Sheets / Xuất tất cả store / cron: mỗi store chỉ ghi giao dịch của nó (Xuất file ở chế độ "toàn bộ tài khoản" thì xuất hết).
+- Trang PayPal của mỗi store chỉ hiện giao dịch của store đó; nút **Xem toàn bộ tài khoản PayPal** mở trang [Tài khoản PayPal](#tài-khoản-paypal-toàn-bộ-giao-dịch-của-tài-khoản) (mọi giao dịch, kể cả rút tiền về ngân hàng, đổi ngoại tệ và các khoản không thuộc store nào; link cũ `?view=account` tự chuyển sang trang này). (Các thẻ Số dư PayPal, Tiền theo từng store và Hoạt động theo loại đang được ẩn theo yêu cầu; code vẫn giữ trong `account-section.tsx`.)
+- Xuất file / Xuất ra Sheets / Xuất tất cả store / cron của trang PayPal: mỗi store chỉ ghi giao dịch của nó. Toàn bộ tài khoản thì xuất ở trang Tài khoản PayPal (dưới đây).
 - Chưa có `read_all_orders` thì chỉ khớp được đơn 60 ngày gần nhất: giao dịch của đơn cũ hơn sẽ không hiện ở store nào.
+
+### Tài khoản PayPal (toàn bộ giao dịch của tài khoản)
+
+Mục **Tài khoản PayPal** nằm dưới **PayPal** trong menu của store (chỉ hiện khi store có API PayPal và khi đăng nhập bằng [mật khẩu super admin](#mật-khẩu-super-admin-mục-tài-khoản-paypal)). Trang này hiện **mọi giao dịch làm thay đổi số dư** của cả tài khoản PayPal mà store dùng — thanh toán, phí, hoàn tiền, tạm giữ / giải phóng, khiếu nại, rút tiền về ngân hàng, đổi ngoại tệ — không lọc theo store. Mọi store dùng chung tài khoản đều thấy cùng một trang.
+
+- **Số dư các tài khoản PayPal** (thẻ trên cùng): số dư hiện tại của **mọi** tài khoản PayPal — của các store và các tài khoản khai báo riêng (`PAYPAL_ACCOUNT_<KEY>_*`) — mỗi tài khoản 1 dòng (Khả dụng / Đang bị giữ / Tổng, mỗi loại tiền 1 dòng), và **tổng của tất cả tài khoản** theo từng loại tiền (không quy đổi). Lấy từ API Balances của PayPal, nên số liệu chậm so với thực tế tối đa vài giờ (thẻ ghi rõ "tính đến" giờ UTC); app lưu tạm 15 phút, nút Làm mới lấy lại ngay. Tài khoản sandbox hoặc không đọc được số dư vẫn hiện trong bảng nhưng không cộng vào tổng.
+- **Tiền đang bị giữ — khi nào được giải phóng** (thẻ thứ hai): với mỗi tài khoản đang bị giữ tiền, chia số tiền bị giữ thành *Trong 7 ngày tới* (gồm cả khoản đã quá ngày ước tính) / *8–30 ngày tới* / *Sau 30 ngày* / *Không có ngày*, kèm ngày giải phóng cuối và nút *Xem theo từng ngày*.
+  - API PayPal **không trả về ngày giải phóng**, nên ngày là **ước tính**: mỗi khoản giữ dự phòng (`T2103`) gắn với một giao dịch, và PayPal giải phóng nó (`T2104`) sau một khoảng gần như cố định của từng tài khoản (vd. ~60 hoặc ~45 ngày). App học khoảng này từ các lần giải phóng trong 120 ngày gần nhất (trung vị, bỏ các lần giải phóng sớm do hoàn tiền / khiếu nại) rồi cộng vào ngày bị giữ.
+  - *Không có ngày*: tiền giữ không gắn với giao dịch nào (dự phòng cố định / tối thiểu, thường là số tròn như 50.000 US$) và phần bị giữ mà giao dịch không giải thích được. Chỉ PayPal biết khi nào giải phóng phần này.
+  - Cần app PayPal có quyền **Transaction search** (như trang giao dịch). Chỉ đọc các tài khoản đang có tiền bị giữ; lưu tạm 15 phút như số dư.
+- Cột (bảng trên web, CSV và Sheets): `Date, Event, Event code, Status, Store, Shopify order, Name, Invoice ID, Currency, Gross, Fee, Net, Balance, Transaction ID`.
+  - `Store`: store có đơn mang payment ID trùng Invoice ID (cách khớp như trên); để trống với rút tiền, đổi ngoại tệ và khoản không thuộc store nào đã kết nối.
+  - `Balance`: số dư **khả dụng** của tài khoản ngay sau giao dịch, lấy nguyên từ PayPal (`available_balance`).
+- Ngày giờ của mọi tài khoản PayPal theo **giờ UTC** (trên trang, file CSV và Sheets), để store nào xuất cũng ra cùng một dữ liệu. Tháng cũng tính theo UTC.
+- **Xuất ra Sheets**: ghi vào file `GOOGLE_PAYPAL_SHEET_ID`, **mỗi tài khoản PayPal 1 tab, tên tab = email PayPal** (vd. `pmduc.pmd@gmail.com`), không chia theo tháng: các tháng được ghi dồn vào cùng tab, khoá là `Transaction ID` nên xuất lại không trùng. Tab luôn giữ thứ tự theo ngày: xuất bù một tháng cũ sau tháng mới thì app tự sắp lại các dòng theo cột Date (cả dòng di chuyển, cột bạn tự thêm đi theo dòng). Email lấy từ `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL`; tài khoản chưa khai báo email thì tab tên `<tên store> PayPal account`. Store / Shopify order / Balance đã ghi được giữ lại nếu lần xuất sau không tìm thấy.
+- **Xuất tất cả tài khoản**: chọn tháng + tài khoản → giao dịch của tháng đó vào tab của từng tài khoản. Danh sách gồm tài khoản PayPal của các store **và** các tài khoản khai báo riêng (`PAYPAL_ACCOUNT_<KEY>_*`). Tài khoản dùng chung cho nhiều store chỉ xuất 1 lần.
+- **Tự động mỗi ngày ~01:00 UTC**: `/api/cron/paypal-account-sheets` (cùng `CRON_SECRET`), cập nhật tháng hiện tại (10 ngày đầu tháng chạy thêm tháng trước), mỗi tài khoản 1 lần. Tắt: `PAYPAL_ACCOUNT_<KEY>_SHEET_MONTHLY=0` hoặc `SHOPIFY_STORE_<KEY>_PAYPAL_ACCOUNT_SHEET_MONTHLY=0`. Chạy tay (`store` = id của tài khoản, vd. `pp.minh`, hoặc id của một store dùng tài khoản đó): `curl -H "Authorization: Bearer $CRON_SECRET" "https://<domain>/api/cron/paypal-account-sheets?store=<id>&month=2026-10"`.
+- **Xuất file**: CSV cùng các cột, phạm vi như trang PayPal.
+
+#### Thêm tài khoản PayPal không gắn store
+
+Tài khoản PayPal không cần gắn với store Shopify nào: khai báo thẳng bằng biến môi trường (Vercel → Settings → Environment Variables, Secret đặt **Sensitive**) rồi redeploy. `<KEY>` là tên tuỳ đặt (chữ in hoa / số / `_`), mỗi tài khoản một `<KEY>`:
+
+```
+PAYPAL_ACCOUNT_MINH_EMAIL=pminhduc.pmd@gmail.com
+PAYPAL_ACCOUNT_MINH_CLIENT_ID=…
+PAYPAL_ACCOUNT_MINH_CLIENT_SECRET=…
+# PAYPAL_ACCOUNT_MINH_SANDBOX=1
+# PAYPAL_ACCOUNT_MINH_SHEET_MONTHLY=0
+```
+
+- Viết kiểu store cũng được: `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` / `_PAYPAL_CLIENT_ID` / `_PAYPAL_CLIENT_SECRET` (+ `_PAYPAL_SANDBOX`, `_PAYPAL_SHEET_ID`, `_PAYPAL_ACCOUNT_SHEET_MONTHLY=0`) **không có** `SHOPIFY_STORE_<KEY>_DOMAIN` thì được hiểu là tài khoản PayPal không gắn store (thiếu `_DOMAIN` thì không phải store Shopify). Có `_DOMAIN` thì vẫn là PayPal của store đó như cũ. Trùng `<KEY>` / email / Client ID với một `PAYPAL_ACCOUNT_…` thì `PAYPAL_ACCOUNT_…` được dùng.
+- Client ID / Secret lấy từ một PayPal REST app (Live) của chính tài khoản đó, bật **Transaction search** (xem hướng dẫn ở trang PayPal của store chưa có API).
+- Tài khoản hiện trong **Xuất tất cả tài khoản** (nút ở trang Tài khoản PayPal của bất kỳ store nào) với tab tên đúng bằng email, được cron ghi mỗi ngày, và có trong thẻ **Số dư các tài khoản PayPal**. Không có trang xem giao dịch riêng.
+- Store nào có `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` trùng email này, hoặc có `PAYPAL_CLIENT_ID` trùng Client ID của tài khoản (kể cả khi khai báo email khác — một tài khoản PayPal có thể có nhiều email), **tự nối vào tài khoản**: dùng Client ID / Secret của tài khoản (store không cần khai báo riêng), giao dịch của store hiện ở cột Store, và store có trang PayPal / Tài khoản PayPal như bình thường.
+- Tab của tài khoản nằm trong `PAYPAL_ACCOUNT_<KEY>_SHEET_ID` nếu có, không thì `GOOGLE_PAYPAL_SHEET_ID` (`SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID` của store nối vào không áp dụng cho tab tài khoản).
+- Email sai định dạng, thiếu Client ID / Secret, hoặc trùng email / Client ID với tài khoản khác thì tài khoản bị bỏ qua (log ghi tên biến, không ghi giá trị).
+
+## Điều hướng và trang sản phẩm
+
+- **Thanh bên trái** có ở mọi trang (điện thoại: nút ☰ ở góc trái thanh trên). Tab đầu là **Tất cả cửa hàng** (trang chủ), rồi các trang của cửa hàng đang xem: Đơn hàng, Phân tích, Thanh toán, Giao dịch, PayPal, Tài khoản PayPal (chỉ khi đăng nhập bằng mật khẩu super admin). Ở trang không thuộc cửa hàng nào (trang chủ, Kết nối cửa hàng), phần cửa hàng hiện cửa hàng xem gần nhất (nhớ trên trình duyệt đó). **Kết nối cửa hàng** nằm cuối thanh.
+- **Ô tìm cửa hàng** ở thanh trên (thay cho nút đổi cửa hàng): gõ một phần tên, domain, email login hoặc email PayPal (không cần dấu); ↑/↓ + Enter hoặc bấm để mở. Ô trống thì liệt kê mọi cửa hàng theo email login. Đổi cửa hàng giữ nguyên mục đang xem (đơn hàng → đơn hàng, Tài khoản PayPal → Tài khoản PayPal). Phím tắt: `/` hoặc Ctrl/⌘ + K.
+- **Trang sản phẩm (chỉ xem)**: bấm tên hoặc ảnh sản phẩm trong đơn hàng → `/s/<store>/products/<id>`: ảnh, mô tả, biến thể (giá, giá so sánh, tồn kho — tối đa 250 biến thể), trạng thái, danh mục / loại / nhà cung cấp / bộ sưu tập / thẻ, SEO. Không sửa được; nút **Mở trong Shopify admin** để sửa. Mũi tên quay lại về đúng đơn hàng (và danh sách đơn với bộ lọc cũ). Không có danh sách sản phẩm trên thanh bên. Cần quyền `read_products` (mọi store đang có); sản phẩm đã xoá thì đơn hàng không có link.
 
 ## Chạy local
 
@@ -139,6 +186,15 @@ Local (không phải Vercel) có thể lưu store ngay trong trang Connect: secr
 - **Giới hạn số lần thử** (trong action đăng nhập): mỗi IP được sai 5 lần, sau đó khoá 30 giây và nhân đôi sau mỗi lần sai tiếp (tối đa 15 phút); ngoài ra tổng cộng 30 lần sai (mọi IP) → khoá đăng nhập mới cho tất cả (phiên đang đăng nhập không bị ảnh hưởng). Bộ đếm nằm **trong RAM của từng instance**: mất khi restart / deploy, và trên Vercel mỗi instance đếm riêng → chỉ là lớp bảo vệ "best-effort". Lớp bảo vệ thật là **mật khẩu dài, ngẫu nhiên**.
 - Tuỳ chọn trên Vercel (bộ đếm dùng chung cho mọi instance): Project → **Firewall** → **Rules** → New rule: *Request Method* = `POST` **và** có *Header* `next-action` → action **Rate Limit** (Fixed window 60 giây, ~20 request, theo IP). Áp dụng cho **mọi path** — Server Action có thể được POST tới bất kỳ trang nào, chặn riêng `/en/login`, `/vi/login` là không đủ. Đừng loại trừ request "có cookie `sa_session`": firewall không kiểm tra được chữ ký, kẻ tấn công chỉ cần gửi cookie giả.
 - Tự host sau nginx: đặt `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` để app lấy đúng IP (phần tử cuối). Nếu mở thẳng `next start` ra Internet, client tự đặt được header IP → chỉ còn giới hạn tổng.
+
+### Mật khẩu super admin (mục Tài khoản PayPal)
+
+- Trang đăng nhập chỉ có một ô mật khẩu, nhận cả hai mật khẩu và trông y hệt nhau, nên người dùng mật khẩu thường không biết có mật khẩu thứ hai.
+- Đăng nhập bằng `APP_PASSWORD` → mục **Tài khoản PayPal** không tồn tại: không có trong thanh bên, link "Xem toàn bộ tài khoản PayPal" ở trang PayPal bị ẩn, gõ thẳng URL `/s/<store>/paypal/account` thì chuyển về trang PayPal, các bản xuất của mục này trả 404.
+- Đăng nhập bằng `APP_PASSWORD_SUPERADMIN` → thấy đầy đủ mọi thứ, kể cả mục Tài khoản PayPal. Thêm cookie `sa_superadmin`, thời hạn bằng phiên đăng nhập (30 ngày); Đăng xuất xoá cả hai. Đăng nhập lại bằng mật khẩu thường trên cùng trình duyệt thì trở về quyền thường.
+- Cookie ký bằng khoá tạo từ `APP_SECRET` + hash của `APP_PASSWORD_SUPERADMIN` + `SESSION_VERSION`: đổi mật khẩu này (hoặc tăng `SESSION_VERSION`) rồi **Redeploy** → mọi phiên super admin trở thành phiên thường.
+- Cron (`/api/...`) không bị ảnh hưởng. Trang **PayPal** của từng store (giao dịch của riêng store) vẫn xem được bằng mật khẩu thường.
+- Mật khẩu super admin chưa đặt, ngắn hơn 12 ký tự hoặc trùng `APP_PASSWORD` → không ai thấy mục này (server ghi cảnh báo `[auth]` khi đăng nhập nếu đặt sai).
 
 ## Kiến trúc nhanh
 

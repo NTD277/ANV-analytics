@@ -3,13 +3,14 @@ import { cacheTag } from "next/cache";
 import { addDays, zonedDayStartISO } from "@/lib/date-range";
 import { isDemoStore } from "@/lib/shopify/demo";
 import { settle, type DataResult } from "@/lib/shopify/result";
-import { getStore, type PayPalCredentials } from "@/lib/stores/repository";
+import { getEnvPaypalAccount, getStore, type PayPalCredentials } from "@/lib/stores/repository";
 import { paypalGet, PaypalError } from "./client";
 import { demoPaypalBalances, demoPaypalSearch } from "./demo";
 import { eventGroup, type EventGroup } from "./events";
+import { HOLD_CODE, holdSchedule, RELEASE_CODE, type HoldEvent, type HoldSchedule } from "./holds";
 
 /**
- * PayPal Reporting API (Transaction Search + Balances), cached per store + date range.
+ * PayPal Reporting API (Transaction Search + Balances), cached per store (or PayPal account id) + date range.
  * Credentials are read from the store config INSIDE the cache scope; only `storeId`, dates and the
  * timezone are cache-key arguments. Demo store → fixtures, PayPal is never called.
  */
@@ -28,6 +29,13 @@ export type PaypalTxn = {
   /** Counterparty display name only — emails are never kept. */
   name: string | null;
   item: string | null;
+  /**
+   * The account's available balance in `currency` right after this transaction (PayPal's `available_balance`;
+   * the previous row's balance + this net, holds included — checked 2026-11-16). Null when PayPal sends none.
+   */
+  balance: number | null;
+  /** The transaction this one refers to (PayPal's paypal_reference_id): a reserve hold / release → its payment. */
+  ref?: string | null;
 };
 
 export type PaypalBalance = { currency: string; primary: boolean; total: number; available: number; withheld: number };
@@ -44,6 +52,8 @@ export type RawTxnDetail = {
     transaction_updated_date?: string;
     transaction_amount?: RawMoney;
     fee_amount?: RawMoney;
+    available_balance?: RawMoney;
+    paypal_reference_id?: string;
     transaction_status?: string;
     invoice_id?: string;
     custom_field?: string;
@@ -106,6 +116,8 @@ function toTxn(d: RawTxnDetail): PaypalTxn | null {
     invoiceId: t.invoice_id?.trim() || t.custom_field?.trim() || null,
     name,
     item: d.cart_info?.item_details?.[0]?.item_name ?? null,
+    balance: t.available_balance?.value != null && t.available_balance.value !== "" ? amount(t.available_balance) : null,
+    ref: t.paypal_reference_id?.trim() || null,
   };
 }
 
@@ -114,8 +126,11 @@ function toFailure(e: unknown): { ok: false; error: { code: string; message: str
   return { ok: false, error: { code: "generic", message: (e as Error)?.message ?? String(e) } };
 }
 
-async function credentials(storeId: string): Promise<{ demo: boolean; creds: PayPalCredentials }> {
-  const store = await getStore(storeId);
+/** `sourceId`: a store id, or a PayPal account configured on its own ("pp.<key>", PAYPAL_ACCOUNT_<KEY>_*). */
+async function credentials(sourceId: string): Promise<{ demo: boolean; creds: PayPalCredentials }> {
+  const account = getEnvPaypalAccount(sourceId);
+  if (account) return { demo: false, creds: account.paypal };
+  const store = await getStore(sourceId);
   if (!store?.paypal) throw new PaypalError("not_configured", "No PayPal credentials for this store");
   return { demo: isDemoStore(store), creds: store.paypal };
 }
@@ -146,6 +161,13 @@ export function searchWindows(from: string, to: string, tz: string, nowMs: numbe
 
 export type PaypalActivity = { rows: PaypalTxn[]; truncated: boolean; lastRefreshed: string | null };
 
+/** The demo fixtures, filtered like PayPal's transaction_type would. */
+function demoSearch(start: string, end: string, page: number, eventCode?: string): RawSearch {
+  const res = demoPaypalSearch(start, end, page, PAGE_SIZE);
+  if (!eventCode) return res;
+  return { ...res, transaction_details: (res.transaction_details ?? []).filter((d) => d.transaction_info?.transaction_event_code === eventCode) };
+}
+
 export type PaypalFetchOptions = {
   /** "Now" for the window ends (PayPal rejects end dates in the future). */
   nowMs: number;
@@ -153,6 +175,8 @@ export type PaypalFetchOptions = {
   maxRows: number;
   /** Epoch ms: no new page is requested after it → PaypalError("too_large"). */
   deadline?: number;
+  /** Only this event code (PayPal's transaction_type filter, e.g. "T2103"); the payer / cart details are skipped. */
+  eventCode?: string;
 };
 
 /**
@@ -187,11 +211,12 @@ export async function fetchPaypalTransactions(
         let res: RawSearch;
         try {
           res = demo
-            ? demoPaypalSearch(w.start, w.end, page, PAGE_SIZE)
+            ? demoSearch(w.start, w.end, page, opts.eventCode)
             : await paypalGet<RawSearch>(storeId, creds, "/v1/reporting/transactions", {
                 start_date: w.start,
                 end_date: w.end,
-                fields: "transaction_info,payer_info,cart_info",
+                transaction_type: opts.eventCode,
+                fields: opts.eventCode ? "transaction_info" : "transaction_info,payer_info,cart_info",
                 page_size: PAGE_SIZE,
                 page,
               });
@@ -212,10 +237,13 @@ export async function fetchPaypalTransactions(
   await Promise.all(Array.from({ length: Math.min(3, windows.length) }, worker));
 
   const seen = new Set<string>();
+  // PayPal lists a window oldest first; transactions of the same second keep that order (reversed, like the rest),
+  // so each row's balance follows from the row below it
   const rows = raw
-    .map(toTxn)
-    .filter((r): r is PaypalTxn => r !== null && !seen.has(r.id) && Boolean(seen.add(r.id)))
-    .sort((a, b) => b.date.localeCompare(a.date));
+    .map((d, i) => ({ txn: toTxn(d), i }))
+    .filter((x): x is { txn: PaypalTxn; i: number } => x.txn !== null && !seen.has(x.txn.id) && Boolean(seen.add(x.txn.id)))
+    .sort((a, b) => b.txn.date.localeCompare(a.txn.date) || b.i - a.i)
+    .map((x) => x.txn);
   return {
     rows: rows.slice(0, opts.maxRows),
     truncated: state.truncated || rows.length > opts.maxRows,
@@ -236,11 +264,44 @@ export async function getPaypalTransactions(storeId: string, from: string, to: s
   return settle(result, "shopifyReport");
 }
 
+/* ------------------------------------------------------------------ money on hold */
+
+/** How far back reserve holds and their releases are read: covers reserve periods up to ~100 days. */
+export const HOLD_LOOKBACK_DAYS = 120;
+
+/**
+ * When the account's money on hold should come back, as far as PayPal's data tells: its reserve holds (T2103) and
+ * releases (T2104) of the last HOLD_LOOKBACK_DAYS, read with the event-code filter (small result sets), turned into
+ * an estimated release day per open hold (holds.ts). Cached and tagged like the balances.
+ */
+export async function getPaypalHoldSchedule(storeId: string): Promise<DataResult<HoldSchedule & { lastRefreshed: string | null }>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `paypal:${storeId}`, "paypal:balances");
+  let result: DataResult<HoldSchedule & { lastRefreshed: string | null }>;
+  try {
+    const nowMs = Date.now();
+    const to = new Date(nowMs).toISOString().slice(0, 10);
+    const from = addDays(to, -HOLD_LOOKBACK_DAYS);
+    const read = (eventCode: string) => fetchPaypalTransactions(storeId, from, to, "UTC", { nowMs, maxRows: 50_000, eventCode });
+    const [holds, releases] = await Promise.all([read(HOLD_CODE), read(RELEASE_CODE)]);
+    const events = (rows: PaypalTxn[]): HoldEvent[] => rows.map((r) => ({ ref: r.ref ?? null, at: r.date, amount: r.gross, currency: r.currency }));
+    const lastRefreshed = [holds.lastRefreshed, releases.lastRefreshed].filter((x): x is string => Boolean(x)).sort()[0] ?? null;
+    result = { ok: true, data: { ...holdSchedule(events(holds.rows), events(releases.rows)), lastRefreshed } };
+  } catch (e) {
+    result = toFailure(e);
+  }
+  return settle(result, "shopifyReport");
+}
+
 /* ------------------------------------------------------------------ balances */
 
+/**
+ * The account's balance per currency, as of PayPal's last refresh (`asOf`: it trails real time by up to a few
+ * hours, like the Transaction Search). Tagged "paypal:balances" too: the PayPal account page lists every account's.
+ */
 export async function getPaypalBalances(storeId: string): Promise<DataResult<{ balances: PaypalBalance[]; asOf: string | null }>> {
   "use cache";
-  cacheTag(`store:${storeId}`, `paypal:${storeId}`);
+  cacheTag(`store:${storeId}`, `paypal:${storeId}`, "paypal:balances");
   let result: DataResult<{ balances: PaypalBalance[]; asOf: string | null }>;
   try {
     const { demo, creds } = await credentials(storeId);

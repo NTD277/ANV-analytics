@@ -65,7 +65,7 @@ export type LoginGate =
   | { ok: false; retryAfterS: number };
 
 /**
- * Reserve one login attempt for `ip`. Synchronous on purpose (nothing can interleave between the
+ * Reserve one login attempt for `ip` (either password counts as one attempt). Synchronous on purpose (nothing can interleave between the
  * lockout check and the reservation). Returns `{ ok: false }` while the IP or the instance is locked.
  */
 export function beginLoginAttempt(ip: string, now = Date.now()): LoginGate {

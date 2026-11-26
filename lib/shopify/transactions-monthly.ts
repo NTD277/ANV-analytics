@@ -55,6 +55,12 @@ export function resolveMonthTab(tabs: { title: string }[], base: string, m: Mont
   return found ? { title: found.title, exists: true } : { title: monthTabName(base, m, monthFormat(tabs)), exists: false };
 }
 
+/** `base` itself (any letter case) — the one tab of a dataset that isn't split by month — else that name, to be created. */
+export function resolveFixedTab(tabs: { title: string }[], base: string): { title: string; exists: boolean } {
+  const found = tabs.find((t) => norm(t.title) === norm(base));
+  return found ? { title: found.title, exists: true } : { title: base, exists: false };
+}
+
 /** The month of one of `base`'s month tabs ("SOL Footwear 10/26" or "SOL Footwear 10/2026"), else null. */
 export function monthOfTabName(base: string, name: string): Month | null {
   const b = norm(base);
@@ -134,18 +140,20 @@ export type MonthSyncArgs = {
  * Upserts every row of `month` into its tab (created when missing), for any dataset: `read` yields the
  * month's rows (shop-local days, capped at today) page by page, `schema` is the tab layout.
  * `io.deadline` stops reading Shopify in time; the tab is locked against a concurrent manual export.
+ * `fixedTab`: every month goes to the `base` tab itself instead of "<base> MM/YY" (the PayPal account's one tab).
  */
 export async function syncMonthTab(
   opts: MonthSyncArgs & {
     schema: SheetSchema;
     read: (span: { from: string; to: string }, ctx: { tabExists: boolean }) => AsyncIterable<SheetRow[]>;
+    fixedTab?: boolean;
   },
 ): Promise<MonthSyncResult> {
   const { month, today } = opts;
   if (monthKey(month) > today.slice(0, 7)) throw new SheetsError("bad_request", `${monthKey(month)} is in the future.`);
   const api = opts.api ?? sheetsClient(opts.account, opts.spreadsheetId);
   const book = await api.getSpreadsheet();
-  const resolved = resolveMonthTab(book.tabs, opts.base, month);
+  const resolved = opts.fixedTab ? resolveFixedTab(book.tabs, opts.base) : resolveMonthTab(book.tabs, opts.base, month);
   const tab = resolved.title;
   const release = lockSheetTab(opts.spreadsheetId, tab);
   if (!release) throw new SheetsError("busy", `Another export to tab "${tab}" is still running.`);
@@ -163,6 +171,8 @@ export async function syncMonthTab(
     const result = await syncRowsToSheet(api, tab, rows, opts.schema, {
       book,
       deadline: opts.writeDeadline,
+      // one tab for every month: a month exported after a later one is sorted into place
+      keepDateOrder: opts.fixedTab,
       onPhase: (_, n) => opts.onProgress?.({ phase: "writing", rows: n, tab }),
     });
     return { ...result, month: monthKey(month), total: rows.length, span };

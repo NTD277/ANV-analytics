@@ -15,6 +15,8 @@ export const storesMessages = defineMessages({
     colTotalSales: "Total sales",
     colOrders: "Orders",
     colAov: "Average order value",
+    /** The KPI label in the narrow (card) layout of the stores table, where "Average order value" doesn't fit. */
+    colAovShort: "AOV",
     colSessions: "Sessions",
     colConversion: "Conversion rate",
     tableLabel: "Stores and key metrics for the selected period",
@@ -58,6 +60,7 @@ export const storesMessages = defineMessages({
     colTotalSales: "Total sales",
     colOrders: "Orders",
     colAov: "Average order value",
+    colAovShort: "AOV",
     colSessions: "Sessions",
     colConversion: "Conversion rate",
     tableLabel: "Danh sách cửa hàng và chỉ số chính trong khoảng thời gian đã chọn",

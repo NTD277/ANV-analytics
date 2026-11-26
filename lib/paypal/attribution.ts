@@ -3,7 +3,7 @@ import { cacheTag } from "next/cache";
 import { addDays } from "@/lib/date-range";
 import { adminGraphql } from "@/lib/shopify/client";
 import { settle, toDataError, type DataResult } from "@/lib/shopify/result";
-import { getStore, type StoreConfig } from "@/lib/stores/repository";
+import { getStore, isPaypalShared, type StoreConfig } from "@/lib/stores/repository";
 import { getPaypalTransactions, type PaypalActivity, type PaypalTxn } from "./reporting";
 
 /**
@@ -26,7 +26,7 @@ const ORDERS_PAGE = 100;
 const PAYPAL_GATEWAYS = "gateway:paypal OR gateway:'Credit & Debit Card by PayPal' OR gateway:'PayPal Express Checkout'";
 const MAX_ORDER_PAGES = 60;
 
-/** The store whose credentials read the PayPal account (the group's lead when it is shared). */
+/** The id the store's PayPal account is read as: its PAYPAL_ACCOUNT_<KEY>_* id, the shared group's lead, else the store. */
 export function paypalSourceId(store: Pick<StoreConfig, "id" | "paypalAccount">): string {
   return store.paypalAccount?.lead ?? store.id;
 }
@@ -132,7 +132,7 @@ export async function getStorePaypalActivity(
   if (!store) return { ok: false, error: { code: "not_configured", message: "Store not found" } };
   const res = await getPaypalTransactions(paypalSourceId(store), from, to, tz);
   if (!res.ok) return res;
-  const sharedWith = store.paypalAccount?.stores ?? null;
+  const sharedWith = isPaypalShared(store) ? store.paypalAccount!.stores : null;
   if (!sharedWith || view === "account") return { ok: true, data: { ...res.data, view: sharedWith ? "account" : "store", sharedWith, orders: null } };
   const own = await listStorePaypalPayments(store.id, ordersSince(from));
   // explained by the page's err_orders_lookup (it's Shopify that failed here, not PayPal)

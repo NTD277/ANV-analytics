@@ -91,7 +91,10 @@ const CUSTOMERS: DemoCustomer[] = (() => {
 /* ------------------------------------------------------------------ order model */
 
 type Money = { amount: string; currencyCode: string };
-type Line = { id: string; title: string; variantTitle: string | null; sku: string | null; quantity: number; currentQuantity: number; unit: number; discountedUnit: number };
+type Line = { id: string; product: number; title: string; variantTitle: string | null; sku: string | null; quantity: number; currentQuantity: number; unit: number; discountedUnit: number };
+
+/** Demo product ids: 9001 + the catalog index (the product page's fixture, ProductDetail below). */
+const PRODUCT_ID_BASE = 9001;
 type Tx = {
   id: string;
   kind: string;
@@ -207,6 +210,7 @@ function buildOrder(number: number, createdAt: number, seed: number, now: number
     const qty = rng() < 0.76 ? 1 : rng() < 0.8 ? 2 : 3;
     lines.push({
       id: `gid://shopify/LineItem/${number * 10 + i}`,
+      product: pi,
       title: p.title,
       variantTitle: variant,
       sku: variant ? `${p.sku}-${variant.replace(/[^A-Za-z0-9]+/g, "").toUpperCase().slice(0, 6)}` : p.sku,
@@ -818,6 +822,7 @@ function detailNode(o: DemoOrder, all: DemoOrder[], withCustomer: boolean) {
         quantity: l.quantity,
         currentQuantity: l.currentQuantity,
         image: null,
+        product: { legacyResourceId: String(PRODUCT_ID_BASE + l.product) },
         originalUnitPriceSet: bag(l.unit),
         discountedUnitPriceAfterAllDiscountsSet: bag(l.discountedUnit),
         discountedTotalSet: bag(l.discountedUnit * l.quantity),
@@ -904,6 +909,53 @@ export const ordersHandlers: DemoHandlers = {
     const n = filterOrders(dataset(), v.query).length;
     const limit = 10_000;
     return { ordersCount: { count: Math.min(n, limit), precision: n > limit ? "AT_LEAST" : "EXACT" } };
+  },
+  ProductDetail: (v) => {
+    const id = typeof v.id === "string" ? Number(v.id.slice(v.id.lastIndexOf("/") + 1)) : NaN;
+    const p = PRODUCTS[id - PRODUCT_ID_BASE];
+    if (!p) return { product: null };
+    const variants = p.variants.map((name, i) => ({
+      id: `gid://shopify/ProductVariant/${id * 100 + i}`,
+      legacyResourceId: String(id * 100 + i),
+      title: name ?? "Default Title",
+      sku: name ? `${p.sku}-${name.replace(/[^A-Za-z0-9]+/g, "").toUpperCase().slice(0, 6)}` : p.sku,
+      barcode: null,
+      price: str2(p.price),
+      compareAtPrice: null,
+      inventoryQuantity: (id * 7 + i * 13) % 40,
+      availableForSale: true,
+      selectedOptions: name ? [{ name: "Option", value: name }] : [{ name: "Title", value: "Default Title" }],
+      image: null,
+      inventoryItem: { tracked: true },
+    }));
+    return {
+      product: {
+        id: `gid://shopify/Product/${id}`,
+        legacyResourceId: String(id),
+        title: p.title,
+        handle: p.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+        status: "ACTIVE",
+        vendor: "Demo Store",
+        productType: null,
+        tags: [],
+        createdAt: "2025-01-15T10:00:00Z",
+        updatedAt: "2026-10-01T10:00:00Z",
+        publishedAt: "2025-01-15T10:00:00Z",
+        descriptionHtml: `<p>${p.title} — a fictional product of the demo store.</p>`,
+        onlineStoreUrl: null,
+        totalInventory: variants.reduce((a, x) => a + x.inventoryQuantity, 0),
+        tracksInventory: true,
+        hasOnlyDefaultVariant: p.variants.length === 1 && p.variants[0] === null,
+        category: null,
+        priceRangeV2: { minVariantPrice: { amount: str2(p.price), currencyCode: "USD" }, maxVariantPrice: { amount: str2(p.price), currencyCode: "USD" } },
+        options: p.variants[0] === null ? [{ name: "Title", optionValues: [{ name: "Default Title" }] }] : [{ name: "Option", optionValues: p.variants.map((x) => ({ name: x })) }],
+        media: { nodes: [] },
+        collections: { nodes: [] },
+        seo: { title: null, description: null },
+        variantsCount: { count: variants.length },
+        variants: { nodes: variants },
+      },
+    };
   },
   OrderDetail: (v) => {
     const id = typeof v.id === "string" ? v.id.slice(v.id.lastIndexOf("/") + 1) : "";

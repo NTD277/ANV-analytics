@@ -15,6 +15,8 @@ import { DATASETS } from "@/lib/shopify/sheet-datasets";
 import { monthFormat, monthOf, monthTabName } from "@/lib/shopify/transactions-monthly";
 import type { StoreContext } from "@/lib/store-context";
 import { getStore } from "@/lib/stores/repository";
+import { AllStoresButton } from "@/components/payouts/all-stores-sheet-dialog";
+import { SheetButton } from "@/components/payouts/sheet-export-dialog";
 
 /**
  * The PayPal page's URL params an export carries (the table's page is used by the "Current page" scope only;
@@ -28,8 +30,8 @@ const PAYPAL_SHEET_FILTER_KEYS: readonly string[] = ["range", "from", "to", "eve
 export function PaypalExportActionSkeleton({ lang }: { lang: Locale }) {
   return (
     <>
-      <Button disabled>{paypalAllStoresLabels(lang).allButton}</Button>
-      <Button disabled>{paypalSheetLabels(lang).sheetButton}</Button>
+      <AllStoresButton label={paypalAllStoresLabels(lang).allButton} disabled />
+      <SheetButton label={paypalSheetLabels(lang).sheetButton} disabled />
       <Button variant="primary" disabled>
         {paypalExportLabels(lang).exportButton}
       </Button>
@@ -42,6 +44,21 @@ async function paypalSheetInfo(ctx: StoreContext, today: string): Promise<SheetI
   const config = await getStore(ctx.storeId);
   const shopName = ctx.status.ok ? ctx.status.shop.name : ctx.name;
   const setup = config ? sheetSetupFor(config, shopName, "paypal") : null;
+  // Provisional spelling; the dialog's tab list (GET …/paypal/sheet) returns the real tab name.
+  const auto = (tab: string) => (config && DATASETS.paypal.monthly(config) ? monthTabName(tab, monthOf(today), monthFormat()) : null);
+  return sheetInfoFrom(ctx, setup, `${ctx.name} PayPal`, auto);
+}
+
+/**
+ * A PayPal "Export to Sheets" destination as the dialog may see it (no key material): `autoTab` = the tab the daily
+ * cron fills (null when it doesn't run); `fallbackTab` names the tab when the store's setup can't be computed.
+ */
+export function sheetInfoFrom(
+  ctx: StoreContext,
+  setup: ReturnType<typeof sheetSetupFor> | null,
+  fallbackTab: string,
+  autoTab: (tab: string) => string | null,
+): SheetInfo {
   if (setup?.ok) {
     return {
       configured: true,
@@ -49,8 +66,7 @@ async function paypalSheetInfo(ctx: StoreContext, today: string): Promise<SheetI
       url: spreadsheetUrl(setup.spreadsheetId),
       account: setup.account.email,
       missing: [],
-      // Provisional spelling; the dialog's tab list (GET …/paypal/sheet) returns the real tab name.
-      autoTab: config && DATASETS.paypal.monthly(config) ? monthTabName(setup.tab, monthOf(today), monthFormat()) : null,
+      autoTab: autoTab(setup.tab),
     };
   }
   const p = payoutsMessages[ctx.lang];
@@ -62,7 +78,7 @@ async function paypalSheetInfo(ctx: StoreContext, today: string): Promise<SheetI
   };
   return {
     configured: false,
-    tab: setup?.tab ?? `${ctx.name} PayPal`,
+    tab: setup?.tab ?? fallbackTab,
     url: setup?.spreadsheetId ? spreadsheetUrl(setup.spreadsheetId) : null,
     account: setup?.accountEmail ?? null,
     missing: (setup?.problems ?? ["account_missing", "sheet_missing"]).map((x) => names[x]),

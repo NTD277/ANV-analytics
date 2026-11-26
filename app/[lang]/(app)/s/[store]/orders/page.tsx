@@ -15,7 +15,7 @@ import { SheetExportDialog, type SheetInfo } from "@/components/payouts/sheet-ex
 import { StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { hrefWith, ViewTabs } from "@/components/ui/nav";
-import { Banner, Button, Card, Page, Skeleton, SkeletonTable } from "@/components/ui/primitives";
+import { Banner, Button, Card, Page, Skeleton } from "@/components/ui/primitives";
 import { formatMonthLabel, formatRangeLabel, monthBounds, monthOfResolved, recentMonths, resolveRange, todayInZone, type RangePreset } from "@/lib/date-range";
 import { SHEET_ID_ENV, sheetSetupFor, spreadsheetUrl, type SheetSetupProblem } from "@/lib/google/sheets";
 import { fmt, intlLocale } from "@/lib/i18n/config";
@@ -48,7 +48,9 @@ import { monthFormat, monthOf, monthTabName } from "@/lib/shopify/transactions-m
 import { loadStoreContext, type StoreContext } from "@/lib/store-context";
 import { getStore } from "@/lib/stores/repository";
 import { OrderMetricsBar, OrderMetricsSkeleton } from "./order-metrics";
-import { OrdersTable } from "./orders-table";
+import { OrdersTable, OrdersTableSkeleton } from "./orders-table";
+import { AllStoresButton } from "@/components/payouts/all-stores-sheet-dialog";
+import { SheetButton } from "@/components/payouts/sheet-export-dialog";
 
 /**
  * Orders index (like Shopify admin → Orders).
@@ -184,8 +186,8 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
             <Suspense
               fallback={
                 <>
-                  <Button disabled>{orderAllStoresLabels(lang).allButton}</Button>
-                  <Button disabled>{orderSheetLabels(lang).sheetButton}</Button>
+                  <AllStoresButton label={orderAllStoresLabels(lang).allButton} disabled />
+                  <SheetButton label={orderSheetLabels(lang).sheetButton} disabled />
                   <Button variant="primary" disabled>
                     {orderExportLabels(lang).exportButton}
                   </Button>
@@ -234,7 +236,9 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
             <SearchField value={filters.q} placeholder={t.searchPlaceholder} clearLabel={c.clear} />
             <OrderSortMenu label={t.sortLabel} fields={sortFields} value={filters.sort} dir={filters.dir} />
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Below lg: one row that scrolls sideways (edge to edge, so a cut-off pill shows there is more) instead
+              of five wrapped rows. The pill menus are position:fixed popovers, so the scroller can't clip them. */}
+          <div className="-mx-3 -my-1 flex items-center gap-1.5 overflow-x-auto px-3 py-1 [scrollbar-width:thin] *:shrink-0 lg:mx-0 lg:my-0 lg:flex-wrap lg:overflow-visible lg:px-0 lg:py-0">
             <MonthFilter
               label={t.filterMonth}
               options={months.map((m) => ({ value: m, label: formatMonthLabel(m, lang), ...monthBounds(m)! }))}
@@ -247,7 +251,7 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
           </div>
         </div>
         <PendingArea>
-          <Suspense fallback={<SkeletonTable rows={12} cols={9} />}>
+          <Suspense fallback={<OrdersTableSkeleton />}>
             <OrdersTable
               list={list}
               count={count}
@@ -438,13 +442,13 @@ function OrdersPageSkeleton() {
           </div>
           <div className="flex flex-col gap-2 border-b border-line px-3 py-2.5">
             <Skeleton className="h-8 w-full rounded-lg" />
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex gap-1.5 overflow-hidden *:shrink-0 lg:flex-wrap">
               {Array.from({ length: 7 }, (_, i) => (
                 <Skeleton key={i} className="h-7 w-24 rounded-lg" />
               ))}
             </div>
           </div>
-          <SkeletonTable rows={12} cols={9} />
+          <OrdersTableSkeleton />
         </Card>
       </div>
     </div>

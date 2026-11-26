@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { RefreshButton } from "@/components/client/refresh-button";
-import { backToListHref } from "@/components/orders/back-link";
+import { backToListHref, productHref } from "@/components/orders/back-link";
 import { channelLabel, enumLabel, FulfillmentBadge, PaymentBadge, ReturnBadge } from "@/components/orders/status";
 import { DataError, StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
@@ -27,7 +27,7 @@ export async function generateMetadata({ params }: PageProps<"/[lang]/s/[store]/
     (l) => ordersMessages[l].orderTitle,
     async (ctx) => {
       if (!ctx.status.ok || !/^\d{1,20}$/.test(id)) return null;
-      const res = await getOrder(ctx.storeId, id, ctx.status.features.customers);
+      const res = await getOrder(ctx.storeId, id, ctx.status.features.customers, Boolean(ctx.status.features.products));
       return res.ok ? res.data.name : null;
     },
   );
@@ -61,7 +61,7 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
   const backHref = backToListHref(ctx.base, sp.back);
   const refresh = <RefreshButton storeId={ctx.storeId} label={c.refresh} pendingLabel={c.refreshing} />;
 
-  const res = await getOrder(ctx.storeId, id, status.features.customers);
+  const res = await getOrder(ctx.storeId, id, status.features.customers, Boolean(status.features.products));
   if (!res.ok) {
     if (res.error.code === ORDER_NOT_FOUND) notFound();
     return (
@@ -74,7 +74,8 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
   }
   const order = res.data;
 
-  const cardCtx = { t, lang, tz: ctx.timeZone };
+  // line items open the (read-only) product page, which comes back here
+  const cardCtx = { t, lang, tz: ctx.timeZone, productHref: (productId: string) => productHref(ctx.base, productId, id, sp.back) };
   const channel = channelLabel(t, order.channel, order.sourceName);
 
   return (

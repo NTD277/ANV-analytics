@@ -1,30 +1,41 @@
 import Link from "next/link";
 import { Suspense } from "react";
+import { AppNav, MobileNav, type AppNavLabels, type NavStore } from "@/components/client/app-nav";
 import { LangSwitch } from "@/components/client/lang-switch";
-import { LogoutButton, StoreSwitcher } from "@/components/client/nav";
-import { IconAnalytics } from "@/components/ui/icons";
-import { requireSession } from "@/lib/auth/require";
+import { LogoutButton } from "@/components/client/nav";
+import { StoreSearch, type SearchStore } from "@/components/client/store-search";
+import { IconAnalytics, IconMenu } from "@/components/ui/icons";
+import { Skeleton } from "@/components/ui/primitives";
+import { hasSuperadmin, requireSession } from "@/lib/auth/require";
 import { isLocale, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
-import { listStores } from "@/lib/stores/repository";
+import { listStores, type StoreConfig } from "@/lib/stores/repository";
 
-/** App chrome: dark top bar like the Shopify admin. Static except the store switcher. */
+/**
+ * App chrome, on every page (user's request, 2026-11-26): a dark top bar like the Shopify admin (logo, store search,
+ * language, log out) and the left navigation — a sidebar from md up, a drawer from the ☰ button on phones. The
+ * navigation's first tab is the home page (all stores), then the current (or last visited) store's pages.
+ * The parts that list stores read the session cookie, so they render inside <Suspense>.
+ */
 export default async function AppLayout({ children, params }: LayoutProps<"/[lang]">) {
   const { lang: raw } = await params;
   const lang: Locale = isLocale(raw) ? raw : "en";
   const t = common[lang];
   return (
     <>
-      <header className="sticky top-0 z-30 flex h-14 items-center gap-3 bg-nav px-3 sm:px-4">
-        <Link href={`/${lang}`} className="flex shrink-0 items-center gap-2 text-white">
+      <header className="sticky top-0 z-30 flex h-14 items-center gap-2 bg-nav px-3 sm:gap-3 sm:px-4">
+        <Suspense fallback={<span className="grid size-8 shrink-0 place-items-center text-nav-ink md:hidden"><IconMenu size={18} /></span>}>
+          <DrawerNav lang={lang} />
+        </Suspense>
+        <Link href={`/${lang}`} aria-label={t.appName} className="flex shrink-0 items-center gap-2 text-white md:w-52">
           <span className="grid size-8 place-items-center rounded-lg bg-white/10">
             <IconAnalytics size={18} />
           </span>
-          <span className="hidden text-sm font-semibold sm:inline">{t.appName}</span>
+          <span className="hidden text-sm font-semibold lg:inline">{t.appName}</span>
         </Link>
         <div className="flex min-w-0 flex-1 justify-center">
-          <Suspense fallback={<div className="h-8 w-48 rounded-lg bg-white/10" />}>
-            <TopBarStores lang={lang} />
+          <Suspense fallback={<div className="h-8 w-full max-w-xl rounded-lg bg-white/10" />}>
+            <TopBarSearch lang={lang} />
           </Suspense>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -32,22 +43,101 @@ export default async function AppLayout({ children, params }: LayoutProps<"/[lan
           <LogoutButton lang={lang} label={t.logout} />
         </div>
       </header>
-      {children}
+      <div className="flex min-h-[calc(100dvh-56px)]">
+        <aside className="sticky top-14 hidden h-[calc(100dvh-56px)] w-60 shrink-0 overflow-y-auto bg-sidebar px-2 py-3 md:block">
+          <Suspense fallback={<SidebarSkeleton />}>
+            <SideNavigation lang={lang} />
+          </Suspense>
+        </aside>
+        <main className="min-w-0 flex-1">{children}</main>
+      </div>
     </>
   );
 }
 
-async function TopBarStores({ lang }: { lang: Locale }) {
-  // The store list is private: check the session here too (proxy.ts is only optimistic). Reading the
-  // cookie also keeps the list out of the build-time static shell.
+/* ------------------------------------------------------------------ data for the chrome */
+
+const storeName = (s: StoreConfig) => s.label?.trim() || s.domain.replace(/\.myshopify\.com$/, "");
+
+/**
+ * The stores, for the chrome. The store list is private: check the session here too (proxy.ts is only optimistic);
+ * reading the cookie also keeps the list out of the build-time static shell. This layout sits above
+ * (app)/error.tsx: a failure never takes every page down — the chrome just lists no store.
+ */
+async function chromeStores(lang: Locale): Promise<StoreConfig[]> {
   await requireSession(lang);
-  const t = common[lang];
-  let stores: { id: string; name: string; domain: string; loginEmail: string | null }[] = [];
   try {
-    stores = (await listStores()).map((s) => ({ id: s.id, name: s.label ?? s.id, domain: s.domain, loginEmail: s.loginEmail ?? null }));
+    return await listStores();
   } catch (e) {
-    // this layout sits above (app)/error.tsx: never let the switcher take every page down (incl. /connect)
-    console.error("[layout] listing stores for the top bar failed", e);
+    console.error("[layout] listing stores for the app chrome failed", e);
+    return [];
   }
-  return <StoreSwitcher lang={lang} stores={stores} label={t.switchStore} allLabel={t.allStores} noEmailLabel={t.noLoginEmail} />;
+}
+
+/** `superadmin`: the PayPal account item's label is given only to the super admin (no trace of it for anyone else). */
+function navLabels(lang: Locale, superadmin: boolean): AppNavLabels {
+  const t = common[lang];
+  return {
+    nav: t.navigation,
+    home: t.allStores,
+    storeSection: t.storeSection,
+    pickStore: t.pickStore,
+    orders: t.orders,
+    analytics: t.analytics,
+    finance: t.finance,
+    payouts: t.payouts,
+    transactions: t.transactions,
+    paypal: t.paypal,
+    ...(superadmin ? { paypalAccount: t.paypalAccount } : {}),
+    connect: t.connectStore,
+  };
+}
+
+const navStores = (stores: StoreConfig[]): NavStore[] =>
+  stores.map((s) => ({ id: s.id, name: storeName(s), domain: s.domain, hasPayPal: Boolean(s.paypal) }));
+
+async function SideNavigation({ lang }: { lang: Locale }) {
+  const stores = navStores(await chromeStores(lang));
+  return <AppNav lang={lang} stores={stores} labels={navLabels(lang, await hasSuperadmin())} />;
+}
+
+async function DrawerNav({ lang }: { lang: Locale }) {
+  const t = common[lang];
+  const stores = navStores(await chromeStores(lang));
+  return (
+    <MobileNav openLabel={t.openMenu} closeLabel={t.closeMenu}>
+      <AppNav lang={lang} stores={stores} labels={navLabels(lang, await hasSuperadmin())} />
+    </MobileNav>
+  );
+}
+
+async function TopBarSearch({ lang }: { lang: Locale }) {
+  const t = common[lang];
+  const stores: SearchStore[] = (await chromeStores(lang)).map((s) => ({
+    id: s.id,
+    name: storeName(s),
+    domain: s.domain,
+    loginEmail: s.loginEmail ?? null,
+    paypalEmail: s.paypalAccount?.email ?? s.paypalEmail?.toLowerCase() ?? null,
+  }));
+  return (
+    <StoreSearch
+      lang={lang}
+      stores={stores}
+      labels={{ placeholder: t.searchStores, label: t.searchStoresLabel, noResults: t.noResults, noEmail: t.noLoginEmail, current: t.currentStore, clear: t.clear }}
+    />
+  );
+}
+
+function SidebarSkeleton() {
+  return (
+    <div className="flex flex-col gap-3 px-2">
+      <Skeleton className="h-4 w-36" />
+      <Skeleton className="mt-3 h-2.5 w-16" />
+      <Skeleton className="h-3.5 w-32" />
+      {Array.from({ length: 5 }, (_, i) => (
+        <Skeleton key={i} className="h-4 w-36" />
+      ))}
+    </div>
+  );
 }

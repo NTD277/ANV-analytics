@@ -1,12 +1,12 @@
 import { io } from "next/cache";
 import type { NextRequest } from "next/server";
 import { isSameOriginJson } from "@/lib/auth/same-origin";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
+import { SESSION_COOKIE, SUPERADMIN_COOKIE, verifySessionToken, verifySuperadminToken } from "@/lib/auth/session";
 import { spreadsheetUrl } from "@/lib/google/sheets";
 import { isLocale } from "@/lib/i18n/config";
 import { adminGraphql, adminRest } from "@/lib/shopify/client";
 import { mapPool } from "@/lib/pool";
-import { DATASETS, parseDataset, STORE_CONCURRENCY, WRITE_DEADLINE_MS } from "@/lib/shopify/sheet-datasets";
+import { DATASETS, parseDataset, STORE_CONCURRENCY, WRITE_DEADLINE_MS, type SheetDataset } from "@/lib/shopify/sheet-datasets";
 import { loadStoreTargets, publicTarget } from "@/lib/shopify/sheet-stores";
 import type { Gql, RestGet } from "@/lib/shopify/transactions";
 import { monthKey, parseMonth } from "@/lib/shopify/transactions-monthly";
@@ -38,6 +38,12 @@ async function authorized(req: NextRequest, ctx: RouteContext<"/[lang]/export-sh
   return null;
 }
 
+/** "Export all accounts" (PayPal account section): super admin only, hidden from everyone else (lib/auth/session.ts). */
+async function superadminDenied(req: NextRequest, dataset: SheetDataset, now: number): Promise<Response | null> {
+  if (dataset !== "paypalAccount" || (await verifySuperadminToken(req.cookies.get(SUPERADMIN_COOKIE)?.value, now))) return null;
+  return fail("not_found", "Not found.", 404);
+}
+
 export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/export-sheets">) {
   await io(); // per-request clock
   const now = Date.now();
@@ -46,6 +52,8 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/export-sh
   const month = parseMonth(req.nextUrl.searchParams.get("month"));
   if (!month) return fail("bad_request", "month must be YYYY-MM.", 400);
   const dataset = parseDataset(req.nextUrl.searchParams.get("dataset"));
+  const locked = await superadminDenied(req, dataset, now);
+  if (locked) return locked;
   const targets = await loadStoreTargets(month, new Date(now), dataset);
   return Response.json({ month: monthKey(month), dataset, stores: targets.map(publicTarget) }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -59,6 +67,8 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/export-s
 
   const body = (await req.json().catch(() => null)) as { month?: unknown; stores?: unknown; dataset?: unknown } | null;
   const dataset = parseDataset(body?.dataset);
+  const locked = await superadminDenied(req, dataset, started);
+  if (locked) return locked;
   const month = parseMonth(typeof body?.month === "string" ? body.month : null);
   if (!month) return fail("bad_request", "month must be YYYY-MM.", 400);
   const wanted = new Set(Array.isArray(body?.stores) ? body.stores.filter((s): s is string => typeof s === "string").slice(0, 100) : []);

@@ -152,8 +152,9 @@ export function RankedBars({ rows, emptyLabel }: { rows: RankedRow[]; emptyLabel
   return (
     <ul className="flex flex-col gap-3">
       {rows.map((r) => (
-        <li key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
-          <span className="min-w-0 truncate" title={r.sublabel ? `${r.label} · ${r.sublabel}` : r.label}>
+        <li key={r.key} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 sm:items-center">
+          {/* Phones: the value columns leave ~150px, so the label (and its sublabel) may use two lines. */}
+          <span className="line-clamp-2 min-w-0 break-words sm:line-clamp-1" title={r.sublabel ? `${r.label} · ${r.sublabel}` : r.label}>
             <span className={r.muted ? "text-subdued" : "text-ink"}>{r.label}</span>
             {r.sublabel ? <span className="ml-1.5 text-xs text-faint">{r.sublabel}</span> : null}
           </span>
@@ -190,12 +191,23 @@ export function BarsLegend({ current, comparison }: { current: string; compariso
   );
 }
 
+/**
+ * A KPI tile spans three rows of the KPI grid (title / value / sparkline) and lays its children out on them
+ * (subgrid), so all tiles in a grid row share row heights: a 2-line title or a wrapped delta in one tile
+ * moves the matching row of its neighbours too. Each tile needs exactly three in-flow children.
+ * Contents sit at the TOP of each shared row (items-start), so when one tile's row grows the others'
+ * single-line titles and values stay level with its first line instead of centring in the extra
+ * height; the sparkline opts out with self-end so all sparklines share a bottom edge.
+ * The tile covers the grid's own 1px gutters between those rows; gap-y-1 is the spacing inside it.
+ */
+export const KPI_TILE = "row-span-3 grid min-w-0 grid-rows-subgrid items-start gap-y-1 bg-surface p-4";
+
 export function KpiSkeleton() {
   return (
-    <div className="flex flex-col gap-2 bg-surface p-4" aria-busy="true">
-      <Skeleton className="h-3 w-24" />
-      <Skeleton className="h-5 w-28" />
-      <Skeleton className="mt-1 h-8 w-full" />
+    <div className={KPI_TILE} aria-busy="true">
+      <Skeleton className="mt-1 h-3 w-24" />
+      <Skeleton className="mt-1 h-5 w-28" />
+      <Skeleton className="mt-1 h-8 w-full self-end" />
     </div>
   );
 }

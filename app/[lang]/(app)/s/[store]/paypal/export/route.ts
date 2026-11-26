@@ -10,7 +10,7 @@ import {
   type PaypalExportRow,
 } from "@/lib/paypal/export";
 import { getStoreStatus } from "@/lib/shopify/status";
-import { getStore } from "@/lib/stores/repository";
+import { getStore, isPaypalShared } from "@/lib/stores/repository";
 
 /**
  * GET /[lang]/s/[store]/paypal/export — the PayPal account activity as CSV (the PayPal page's table columns).
@@ -69,7 +69,7 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store]
   return new Response(stream, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${paypalExportFileName(store, span, request.scope, config.paypalAccount ? request.view : "store")}"`,
+      "Content-Disposition": `attachment; filename="${paypalExportFileName(store, span, request.scope, isPaypalShared(config) ? request.view : "store")}"`,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
       "X-Accel-Buffering": "no",

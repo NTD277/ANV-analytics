@@ -11,7 +11,7 @@ import {
   type ExportFormat,
   type ExportScope,
 } from "@/lib/shopify/transactions-export";
-import { getStore } from "@/lib/stores/repository";
+import { getStore, isPaypalShared } from "@/lib/stores/repository";
 import {
   getStorePaypalActivity,
   listStorePaypalPayments,
@@ -57,7 +57,7 @@ export const PAYPAL_EXPORT_COLUMNS = [
 /** Rows per table page on the PayPal page ("current" scope). */
 export const PAYPAL_PAGE_SIZE = 50;
 /** An export never silently drops rows: past this many it fails with `too_large`. */
-const MAX_EXPORT_ROWS = 50_000;
+export const MAX_EXPORT_ROWS = 50_000;
 /** findOrdersByPaymentIds takes ≤ 50 ids per call. */
 const ORDER_LOOKUP_CHUNK = 50;
 
@@ -136,7 +136,7 @@ export function parsePaypalExportParams(
  * PayPal failures as export errors: `paypal_<code>` (the dialogs explain each with the page's PayPal texts);
  * too many rows / out of time is the generic `too_large` every export dialog already explains.
  */
-function exportError(e: unknown): unknown {
+export function exportError(e: unknown): unknown {
   if (e instanceof PaypalError) return new ExportError(e.code === "too_large" ? "too_large" : `paypal_${e.code}`, e.detail);
   return e;
 }
@@ -179,7 +179,7 @@ export async function readPaypalExport(
     }
     if (res.truncated) throw new ExportError("too_large", `More than ${MAX_EXPORT_ROWS} PayPal transactions in these dates.`);
     let rows = res.rows;
-    if (store.paypalAccount && req.view === "store") {
+    if (isPaypalShared(store) && req.view === "store") {
       const payments = await listStorePaypalPayments(store.id, ordersSince(span.from));
       if (!payments.ok) throw new ExportError("paypal_orders_lookup", `${payments.error.code}: ${payments.error.message}`);
       own = payments.data.payments;
@@ -229,13 +229,18 @@ export function paypalCsvCells(r: PaypalExportRow, timeZone: string): OrderCell[
  * apostrophe on cells a spreadsheet would run as a formula (names and invoice ids come from buyers).
  */
 export function* paypalCsvChunks(rows: PaypalExportRow[], req: Pick<PaypalExportRequest, "format" | "timeZone">): Generator<string> {
-  const excel = req.format === "excel";
+  yield* csvChunks(PAYPAL_EXPORT_COLUMNS, rows, (r) => paypalCsvCells(r, req.timeZone), req.format);
+}
+
+/** CSV text of a PayPal export layout, 250 rows per chunk (see paypalCsvChunks). */
+export function* csvChunks<R>(columns: readonly string[], rows: R[], cells: (r: R) => OrderCell[], format: ExportFormat): Generator<string> {
+  const excel = format === "excel";
   const eol = excel ? "\r\n" : "\n";
-  yield (excel ? "﻿" : "") + orderCsvLine(PAYPAL_EXPORT_COLUMNS, eol);
+  yield (excel ? "﻿" : "") + orderCsvLine(columns, eol);
   for (let i = 0; i < rows.length; i += 250) {
     yield rows
       .slice(i, i + 250)
-      .map((r) => orderCsvLine(paypalCsvCells(r, req.timeZone), eol, excel))
+      .map((r) => orderCsvLine(cells(r), eol, excel))
       .join("");
   }
 }

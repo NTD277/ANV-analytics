@@ -37,7 +37,7 @@ import {
   type ValueKind,
 } from "./format";
 import { TrendChart, type TrendSeries } from "./trend-chart";
-import { AnalyticsCard, BarsLegend, CardError, Change, EmptyCardBody, MetricTitle, RankedBars, type RankedRow } from "./ui";
+import { AnalyticsCard, BarsLegend, CardError, Change, EmptyCardBody, KPI_TILE, MetricTitle, RankedBars, type RankedRow } from "./ui";
 
 /**
  * Analytics cards — async server components, each awaiting ONE cached ShopifyQL function and wrapped
@@ -189,8 +189,11 @@ export async function KpiTile({ env, qr, metric }: CardProps & { metric: KpiMetr
   const load = spec.source === "sales" ? getSalesSeries : spec.source === "sessions" ? getSessionsSeries : getFulfillmentSeries;
   const res = await attempt(load(env.storeId, qr));
   const m = res.ok ? res.data.metrics[metric] : null;
+  // Three rows (title / value / sparkline) on the KPI grid's subgrid (see KPI_TILE), so a title that wraps
+  // or a delta that drops under its value in one tile keeps the other tiles in that row lined up: every
+  // value starts at the top of the shared value row (one baseline), every sparkline ends at its bottom.
   return (
-    <div className="flex min-w-0 flex-col gap-1 bg-surface p-4">
+    <div className={KPI_TILE}>
       <MetricTitle info={t[`${spec.label}Info`]}>
         {t[spec.label]}
       </MetricTitle>
@@ -200,7 +203,7 @@ export async function KpiTile({ env, qr, metric }: CardProps & { metric: KpiMetr
             <span className="text-lg leading-7 font-semibold text-ink tnum">{formatValue(spec.kind, m.total, env)}</span>
             <Change change={m.change} value={m.total} previous={m.comparisonTotal} lang={env.lang} hidden={!env.compareLabel} />
           </div>
-          <div className="mt-1">
+          <div className="self-end pt-1">
             <Sparkline values={m.values.map((v) => v ?? 0)} comparison={m.comparison?.map((v) => v ?? 0)} width={140} height={36} />
           </div>
         </>
@@ -248,58 +251,103 @@ export async function SalesBreakdownCard({ env, qr }: CardProps) {
   const withCompare = Boolean(d.comparison && env.compareLabel);
   return (
     <AnalyticsCard title={t.totalSalesBreakdown} info={t.breakdownInfo}>
-      <div className="relative -mx-4 overflow-x-auto">
+      <div className="@container relative -mx-4 overflow-x-auto">
         <table className="w-full border-collapse text-[13px]">
           <caption className="sr-only">{`${t.totalSalesBreakdown}, ${env.rangeLabel}`}</caption>
+          {/*
+            Labels, amounts and changes never wrap; the period headers are what give way in a narrow card:
+            they break after the dash onto two lines. The comparison-period column needs ~440px, so it is
+            shown by the card's own width (@md = 28rem), not the viewport's: hidden on phones and in the
+            narrow 2-column rows next to the sidebar, shown everywhere else. Where it is hidden, each
+            comparison amount moves under its current amount as a muted second line (same width, so phone
+            rows still fit), the period header gains a matching muted "Comparison" line, and rows align
+            to the top so label, amount and change stay on the first line.
+            Without a comparison the period column is the last one and takes the card's edge padding.
+          */}
           <thead>
             <tr className="text-xs text-subdued">
-              <th scope="col" className="px-4 pb-2 text-left font-medium">
+              <th scope="col" className="pr-2 pb-2 pl-4 text-left font-medium">
                 <span className="sr-only">{t.metric}</span>
               </th>
-              <th scope="col" className="px-2 pb-2 text-right font-medium whitespace-nowrap">
-                {env.rangeLabel}
+              <th scope="col" className={cx("pb-2 pl-2 text-right font-medium", withCompare ? "pr-2" : "pr-4")}>
+                <RangeHeading label={env.rangeLabel} />
+                {withCompare ? (
+                  // Visual key for the muted second line in the cells below (they carry their own sr text).
+                  <span aria-hidden className="block font-normal whitespace-nowrap text-faint @md:hidden" title={env.compareLabel ?? undefined}>
+                    {t.comparisonColumn}
+                  </span>
+                ) : null}
               </th>
               {withCompare ? (
-                <th scope="col" className="hidden px-2 pb-2 text-right font-medium whitespace-nowrap sm:table-cell">
-                  {env.compareLabel}
+                <th scope="col" className="hidden px-2 pb-2 text-right font-medium @md:table-cell">
+                  <RangeHeading label={env.compareLabel} />
                 </th>
               ) : null}
               {withCompare ? (
-                <th scope="col" className="px-4 pb-2 text-right font-medium">
+                <th scope="col" className="pr-4 pb-2 pl-2 text-right font-medium whitespace-nowrap">
                   {t.change}
                 </th>
               ) : null}
             </tr>
           </thead>
           <tbody>
-            {BREAKDOWN_ROWS.map((r) => (
-              <tr key={r.metric} className={cx("border-t border-line", r.strong && "font-semibold")}>
-                <th scope="row" className={cx("px-4 py-2 text-left", r.strong ? "font-semibold text-ink" : "font-normal text-ink")}>
-                  {t[r.label]}
-                </th>
-                <td className="px-2 py-2 text-right whitespace-nowrap tnum">{formatValue("money", shown(d.values[r.metric], r.negative), env)}</td>
-                {withCompare ? (
-                  <td className="hidden px-2 py-2 text-right whitespace-nowrap text-subdued tnum sm:table-cell">
-                    {formatValue("money", shown(d.comparison?.[r.metric], r.negative), env)}
+            {BREAKDOWN_ROWS.map((r) => {
+              const prev = withCompare ? formatValue("money", shown(d.comparison?.[r.metric], r.negative), env) : null;
+              return (
+                <tr key={r.metric} className={cx("border-t border-line align-top", r.strong && "font-semibold")}>
+                  <th scope="row" className={cx("py-2 pr-2 pl-4 text-left whitespace-nowrap", r.strong ? "font-semibold text-ink" : "font-normal text-ink")}>
+                    {t[r.label]}
+                  </th>
+                  <td className={cx("py-2 pl-2 text-right whitespace-nowrap tnum", withCompare ? "pr-2" : "pr-4")}>
+                    {formatValue("money", shown(d.values[r.metric], r.negative), env)}
+                    {prev != null ? (
+                      <span className="block text-xs text-subdued @md:hidden">
+                        <span aria-hidden>{prev}</span>
+                        <span className="sr-only">{fmt(t.previousValue, { value: prev })}</span>
+                      </span>
+                    ) : null}
                   </td>
-                ) : null}
-                {withCompare ? (
-                  <td className="px-4 py-2 text-right">
-                    <Change
-                      change={d.change?.[r.metric]}
-                      value={d.values[r.metric]}
-                      previous={d.comparison?.[r.metric]}
-                      lang={env.lang}
-                      invert={r.negative}
-                    />
-                  </td>
-                ) : null}
-              </tr>
-            ))}
+                  {prev != null ? (
+                    <td className="hidden px-2 py-2 text-right whitespace-nowrap text-subdued tnum @md:table-cell">
+                      {prev}
+                    </td>
+                  ) : null}
+                  {withCompare ? (
+                    <td className="py-2 pr-4 pl-2 text-right whitespace-nowrap">
+                      <Change
+                        change={d.change?.[r.metric]}
+                        value={d.values[r.metric]}
+                        previous={d.comparison?.[r.metric]}
+                        lang={env.lang}
+                        invert={r.negative}
+                      />
+                    </td>
+                  ) : null}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
     </AnalyticsCard>
+  );
+}
+
+/**
+ * A period label ("Oct 27 – Nov 25, 2026", see formatRangeLabel) as a column header that may only break
+ * after the dash, so a narrow column shows two clean lines ("Oct 27 –" / "Nov 25, 2026") rather than
+ * splitting a date. Same text as the plain label for screen readers.
+ */
+function RangeHeading({ label }: { label: string | null }) {
+  if (!label) return null;
+  const i = label.indexOf(" – ");
+  if (i < 0) return <span className="whitespace-nowrap">{label}</span>;
+  return (
+    <>
+      <span className="whitespace-nowrap">{label.slice(0, i + 2)}</span>
+      {" "}
+      <span className="whitespace-nowrap">{label.slice(i + 3)}</span>
+    </>
   );
 }
 
@@ -393,7 +441,9 @@ export async function CustomersCard({ env, qr }: CardProps) {
   ];
   const stat = (label: string, value: string, m: MetricSeries) => (
     <div className="min-w-0">
-      <p className="truncate text-xs text-subdued">{label}</p>
+      <p className="line-clamp-2 text-xs text-subdued" title={label}>
+        {label}
+      </p>
       <p className="flex flex-wrap items-center gap-x-1.5 font-semibold text-ink tnum">
         {value}
         <Change change={m.change} value={m.total} previous={m.comparisonTotal} lang={env.lang} hidden={!env.compareLabel} />
@@ -415,7 +465,7 @@ export async function CustomersCard({ env, qr }: CardProps) {
         />
       }
     >
-      <div className="mb-3 grid grid-cols-3 gap-3">
+      <div className="mb-3 grid grid-cols-3 items-end gap-3">
         {stat(t.newCustomers, formatValue("number", fresh.total, env), fresh)}
         {stat(t.returningCustomers, formatValue("number", back.total, env), back)}
         {stat(t.returningCustomerRate, formatValue("percent", rate.total, env), rate)}
@@ -692,6 +742,9 @@ export async function SessionsByLandingPageCard({ env, qr }: CardProps) {
               {rows.map((r, i) => {
                 const path = r.dims.landing_page_path;
                 const v = r.values.sessions ?? 0;
+                const share = total ? formatValue("percent", v / total, env) : "—";
+                // Phones hide the Share column; its figure then sits muted before the session count (as in
+                // RankedBars), which keeps the counts right-aligned and only takes width from the truncating path.
                 return (
                   <tr key={`${i}-${path ?? ""}`} className="border-t border-line">
                     <th scope="row" className="max-w-0 px-4 py-2 text-left font-normal">
@@ -699,8 +752,14 @@ export async function SessionsByLandingPageCard({ env, qr }: CardProps) {
                         {r.other ? t.other : (path ?? t.none)}
                       </span>
                     </th>
-                    <td className="px-2 py-2 text-right tnum">{formatValue("number", v, env)}</td>
-                    <td className="hidden px-2 py-2 text-right text-subdued tnum sm:table-cell">{total ? formatValue("percent", v / total, env) : "—"}</td>
+                    <td className="px-2 py-2 text-right whitespace-nowrap tnum">
+                      <span className="mr-1.5 text-xs text-subdued sm:hidden">
+                        <span className="sr-only">{`${t.share}: `}</span>
+                        {share}
+                      </span>
+                      {formatValue("number", v, env)}
+                    </td>
+                    <td className="hidden px-2 py-2 text-right text-subdued tnum sm:table-cell">{share}</td>
                     <td className="px-4 py-2 text-right tnum">{formatValue("percent", r.values.conversion_rate, env)}</td>
                   </tr>
                 );

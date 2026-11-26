@@ -90,3 +90,15 @@ export const IconArrowUp = (p: IconProps) => (
 export const IconArrowDown = (p: IconProps) => (
   <svg {...base(p)}><path d="M10 5v10M5.5 10.5 10 15l4.5-4.5" /></svg>
 );
+export const IconMenu = (p: IconProps) => (
+  <svg {...base(p)}><path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" /></svg>
+);
+export const IconHome = (p: IconProps) => (
+  <svg {...base(p)}><path d="M3 9 10 3.5 17 9" /><path d="M5 7.5v9h10v-9" /><path d="M8.5 16.5v-4.5h3v4.5" /></svg>
+);
+export const IconProduct = (p: IconProps) => (
+  <svg {...base(p)}><path d="M10 2.5 16.5 6v8L10 17.5 3.5 14V6L10 2.5Z" /><path d="M3.5 6 10 9.5 16.5 6M10 9.5v8" /></svg>
+);
+export const IconImage = (p: IconProps) => (
+  <svg {...base(p)}><rect x="2.5" y="3.5" width="15" height="13" rx="2" /><circle cx="7" cy="8" r="1.5" /><path d="m3 15 4.5-4.5 3 3 2-2 4.5 4.5" /></svg>
+);

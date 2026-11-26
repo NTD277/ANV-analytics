@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import { Banner, Button } from "@/components/ui/primitives";
+import { Banner, Button, iconOnlyBelowSm, labelBelowSm } from "@/components/ui/primitives";
 import { fmt } from "@/lib/i18n/config";
 import {
   ExportModal,
@@ -307,10 +307,7 @@ export function SheetExportDialog({
 
   return (
     <>
-      <Button onClick={openDialog} disabled={page.isPending}>
-        <IconSheet />
-        {s.sheetButton}
-      </Button>
+      <SheetButton label={s.sheetButton} onClick={openDialog} disabled={page.isPending} />
       <ExportModal
         dialogRef={dialog}
         title={s.sheetTitle}
@@ -413,6 +410,19 @@ export function SheetExportDialog({
         ) : null}
       </ExportModal>
     </>
+  );
+}
+
+/**
+ * The "Export to Sheets" trigger: icon-only on phones (the label stays for screen readers and as the tooltip),
+ * so a page header's actions fit one row. Render it `disabled` as the Suspense fallback while the dialog's data loads.
+ */
+export function SheetButton({ label, onClick, disabled }: { label: string; onClick?: () => void; disabled?: boolean }) {
+  return (
+    <Button onClick={onClick} disabled={disabled} title={label} className={iconOnlyBelowSm}>
+      <IconSheet />
+      <span className={labelBelowSm}>{label}</span>
+    </Button>
   );
 }
 

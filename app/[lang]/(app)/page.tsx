@@ -6,6 +6,7 @@ import {
   GroupedStoreRows,
   HomeRangeControl,
   HomeRangeControlSkeleton,
+  STORE_TABLE_COLUMNS,
   StoreTableHead,
   StoreTotals,
   type HomeRangeParams,
@@ -85,18 +86,23 @@ async function StoresView({ params, searchParams }: Pick<PageProps<"/[lang]">, "
       subtitle={stores.length === 1 ? t.countOne : fmt(t.countMany, { count: stores.length })}
       actions={
         <>
-          <Suspense fallback={<HomeRangeControlSkeleton />}>
-            <HomeRangeControl lang={lang} storeIds={stores.map((s) => s.id)} rp={rp} />
-          </Suspense>
           <RefreshButton label={c.refresh} pendingLabel={c.refreshing} />
           {connect}
         </>
       }
     >
+      {/* the period filters are a toolbar over the table, not page actions: on phones the title and the two
+          actions share one line, and the date + "Compare to" buttons share the next */}
+      <div className={toolbarClass}>
+        <Suspense fallback={<HomeRangeControlSkeleton />}>
+          <HomeRangeControl lang={lang} storeIds={stores.map((s) => s.id)} rp={rp} />
+        </Suspense>
+      </div>
       <PendingArea>
         <Card padded={false}>
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]" aria-label={t.tableLabel}>
+          {/* @container: the table switches to its card layout by this box's width (see store-table.tsx) */}
+          <div className="@container overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[13px] @max-5xl:block" aria-label={t.tableLabel}>
               <StoreTableHead lang={lang} />
               <GroupedStoreRows lang={lang} stores={stores} rp={rp} />
               <Suspense fallback={null}>
@@ -110,16 +116,27 @@ async function StoresView({ params, searchParams }: Pick<PageProps<"/[lang]">, "
   );
 }
 
+const toolbarClass = "flex flex-wrap items-center gap-2";
+
 function StoresPageSkeleton() {
   return (
     <Page
       wide
       title={<span aria-hidden className="skeleton my-1.5 block h-4 w-24" />}
       subtitle={<Skeleton className="mt-1 h-2.5 w-16" />}
-      actions={<HomeRangeControlSkeleton />}
+      actions={
+        // Refresh (icon-only below sm) + Connect store
+        <div className="flex items-center gap-2" aria-hidden>
+          <div className="skeleton h-8 w-8 rounded-lg sm:w-24" />
+          <div className="skeleton h-8 w-40 rounded-lg" />
+        </div>
+      }
     >
+      <div className={toolbarClass}>
+        <HomeRangeControlSkeleton />
+      </div>
       <Card padded={false}>
-        <SkeletonTable rows={3} cols={9} />
+        <SkeletonTable rows={3} cols={STORE_TABLE_COLUMNS} />
       </Card>
     </Page>
   );

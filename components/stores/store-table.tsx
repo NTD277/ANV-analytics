@@ -34,22 +34,40 @@ import type { PublicStore } from "@/lib/stores/repository";
 
 export type HomeRangeParams = { range: string; from: string; to: string; compare: string };
 
-export const STORE_TABLE_COLUMNS = 9;
+/** Store, Status, then the five KPIs. The shop's plan and currency sit on the store's domain line. */
+export const STORE_TABLE_COLUMNS = 7;
 
-const cell = "h-12 border-b border-line px-3 py-2 align-middle first:pl-4 last:pr-4";
-const kpiCell = cx(cell, "text-right whitespace-nowrap tnum");
+/*
+ * Two layouts from the same markup, picked by the width of the card (the `@container` around the <table> in
+ * app/[lang]/(app)/page.tsx), not of the viewport, because the sidebar takes 240px from md up.
+ * - From 64rem (`@5xl`) up: a table. It needs about 1000px, which the card has from a ~1300px window.
+ * - Below that (`@max-5xl:`): every row is a card. The store comes first (its status at the right of its name),
+ *   then its KPIs in a grid, 3 columns (5 from 36rem). Each KPI has its own label because the header row is hidden,
+ *   so a phone shows every figure without scrolling sideways. The table elements turn `block`/`grid` there.
+ */
+const cell =
+  "h-12 border-b border-line px-3 py-2 align-middle first:pl-4 last:pr-4 " +
+  "@max-5xl:h-auto @max-5xl:min-w-0 @max-5xl:border-0 @max-5xl:p-0 @max-5xl:first:pl-0 @max-5xl:last:pr-0";
+const kpiCell = cx(cell, "text-right whitespace-nowrap tnum @max-5xl:text-left");
+/** A row's grid in the card layout. Its cells are grid items, so they need no `display` of their own. */
+const cardGrid =
+  "@max-5xl:grid @max-5xl:grid-cols-3 @max-5xl:gap-x-3 @max-5xl:gap-y-2 @max-5xl:px-4 @max-5xl:py-3 @xl:@max-5xl:grid-cols-5";
+const cardRow = cx(cardGrid, "@max-5xl:border-b @max-5xl:border-line @max-5xl:last:border-b-0");
+/** A cell that takes a whole line of the card. */
+const cardFull = "@max-5xl:col-span-full";
+/** A cell only the table shows; the card shows its content elsewhere. */
+const tableOnly = "@max-5xl:hidden";
 
 /* ------------------------------------------------------------------ header */
 
 export function StoreTableHead({ lang }: { lang: Locale }) {
   const t = storesMessages[lang];
   return (
-    <thead>
+    // hidden in the card layout, where every KPI carries its own label (KpiLabel)
+    <thead className="@max-5xl:hidden">
       <tr>
         <Th className="min-w-60">{t.colStore}</Th>
         <Th>{t.colStatus}</Th>
-        <Th>{t.colPlan}</Th>
-        <Th>{t.colCurrency}</Th>
         <Th align="right">{t.colTotalSales}</Th>
         <Th align="right">{t.colOrders}</Th>
         <Th align="right">{t.colAov}</Th>
@@ -60,7 +78,54 @@ export function StoreTableHead({ lang }: { lang: Locale }) {
   );
 }
 
-/* ------------------------------------------------------------------ date range (header action) */
+type KpiKey = "totalSales" | "orders" | "aov" | "sessions" | "conversion";
+const KPI_KEYS: readonly KpiKey[] = ["totalSales", "orders", "aov", "sessions", "conversion"];
+
+/** A KPI's name above its value, shown only in the card layout. AOV is abbreviated there (the full name is read out). */
+function KpiLabel({ lang, kpi }: { lang: Locale; kpi: KpiKey }) {
+  const t = storesMessages[lang];
+  const full = {
+    totalSales: t.colTotalSales,
+    orders: t.colOrders,
+    aov: t.colAov,
+    sessions: t.colSessions,
+    conversion: t.colConversion,
+  }[kpi];
+  return (
+    <span className="mb-0.5 hidden truncate text-xs leading-4 font-normal text-subdued @max-5xl:block">
+      {kpi === "aov" ? (
+        <>
+          <span aria-hidden>{t.colAovShort}</span>
+          <span className="sr-only">{full}</span>
+        </>
+      ) : (
+        full
+      )}
+    </span>
+  );
+}
+
+/* ------------------------------------------------------------------ status */
+
+/** A ready store: a quiet dot, so the few not-ready stores (red badge) stand out and the KPIs keep the eye. */
+function ReadyStatus({ lang }: { lang: Locale }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs leading-4 whitespace-nowrap text-subdued">
+      <span aria-hidden className="size-2 shrink-0 rounded-full bg-positive" />
+      {statusMessages[lang].ready}
+    </span>
+  );
+}
+
+function NotReadyStatus({ lang }: { lang: Locale }) {
+  return (
+    <Badge tone="critical" progress="incomplete">
+      {statusMessages[lang].notReady}
+    </Badge>
+  );
+}
+
+/* ------------------------------------------------------------------ date range (toolbar above the table) */
 
 /** How long the period picker waits for slow store probes before choosing its time zone without them. */
 const ZONE_WAIT_MS = 1500;
@@ -154,17 +219,23 @@ function StoreCell({
   name,
   href,
   missingScopes = [],
+  shop,
+  status,
 }: {
   lang: Locale;
   store: PublicStore;
   name: string;
   href?: string;
   missingScopes?: string[];
+  /** The shop's plan and currency, once its status is loaded (they have no columns of their own). */
+  shop?: { plan: string; currency: string };
+  /** The store's status, shown here in the card layout only (the table has a Status column). */
+  status?: ReactNode;
 }) {
   const t = storesMessages[lang];
   const shown = missingScopes.slice(0, 3);
   return (
-    <td className={cx(cell, "min-w-60")}>
+    <td className={cx(cell, "min-w-60", cardFull)}>
       <div className="flex items-center gap-3">
         <span
           aria-hidden
@@ -172,7 +243,8 @@ function StoreCell({
         >
           {name.slice(0, 1).toUpperCase()}
         </span>
-        <div className="min-w-0">
+        {/* max-w-72 in the table: a long domain or email truncates instead of widening the column */}
+        <div className="min-w-0 flex-1 @5xl:max-w-72">
           <div className="flex items-center gap-1.5">
             {href ? (
               <Link
@@ -189,8 +261,22 @@ function StoreCell({
               <span className="truncate font-semibold text-ink">{name}</span>
             )}
             {isDemoStore(store) ? <Badge tone="info">{common[lang].demo}</Badge> : null}
+            {status ? <span className="ml-auto shrink-0 pl-1.5 @5xl:hidden">{status}</span> : null}
           </div>
-          <p className="truncate text-xs text-subdued">{store.domain}</p>
+          <p className="flex text-xs text-subdued">
+            <span className="truncate">{store.domain}</span>
+            {shop ? (
+              // whitespace-pre keeps the leading space; the domain truncates first
+              <span className="shrink-0 whitespace-pre">
+                {" · "}
+                <span className="sr-only">{t.colPlan}: </span>
+                {shop.plan}
+                {" · "}
+                <span className="sr-only">{t.colCurrency}: </span>
+                {shop.currency}
+              </span>
+            ) : null}
+          </p>
           {store.paypalEmail ? (
             // the PayPal account (SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL) — usually not the login email the rows are grouped by
             <p className="truncate text-xs text-subdued">
@@ -259,7 +345,7 @@ function KpiValue({
   const t = storesMessages[lang];
   if (!metric || metric.value == null) return <Unavailable note={note} />;
   return (
-    <div className="flex flex-col items-end gap-0.5">
+    <div className="flex flex-col items-end gap-0.5 @max-5xl:items-start">
       <span className={cx("font-medium text-ink", note && "relative z-[1] cursor-help")} title={note}>
         {format(metric.value)}
         {suffix}
@@ -303,7 +389,7 @@ export function GroupedStoreRows({ lang, stores, rp }: { lang: Locale; stores: P
   const groups = groupByAdmin(stores, (s) => s.loginEmail);
   const headed = hasAdminEmails(groups);
   return groups.map((g, i) => (
-    <tbody key={g.email?.toLowerCase() ?? ""}>
+    <tbody key={g.email?.toLowerCase() ?? ""} className="@max-5xl:block">
       {headed ? <LoginGroupRow lang={lang} email={g.email} count={g.items.length} first={i === 0} /> : null}
       {g.items.map((store) => (
         <Suspense key={store.id} fallback={<StoreRowSkeleton lang={lang} store={store} />}>
@@ -317,14 +403,17 @@ export function GroupedStoreRows({ lang, stores, rp }: { lang: Locale; stores: P
 function LoginGroupRow({ lang, email, count, first }: { lang: Locale; email: string | null; count: number; first: boolean }) {
   const t = storesMessages[lang];
   return (
-    <tr>
+    <tr className="@max-5xl:block">
       <th
         scope="rowgroup"
         colSpan={STORE_TABLE_COLUMNS}
-        className={cx("h-9 border-b border-line bg-surface-muted px-4 text-left text-[13px] font-normal", !first && "border-t")}
+        className={cx(
+          "h-9 border-b border-line bg-surface-muted px-4 text-left text-[13px] font-normal @max-5xl:flex @max-5xl:items-center",
+          !first && "border-t",
+        )}
       >
-        {/* sticky: stays in view when the table scrolls sideways on a phone */}
-        <span className="sticky left-4 inline-flex max-w-[calc(100vw-4rem)] items-center gap-2 align-middle">
+        {/* sticky: stays in view if the table ever scrolls sideways */}
+        <span className="sticky left-4 inline-flex max-w-[calc(100vw-4rem)] min-w-0 items-center gap-2 align-middle">
           <IconMail />
           {email ? <span className="sr-only">{t.loginEmail}: </span> : null}
           <span className={cx("truncate font-semibold", email ? "text-ink" : "text-subdued")}>{email ?? t.loginUnknown}</span>
@@ -349,21 +438,16 @@ function IconMail() {
 
 export function StoreRowSkeleton({ lang, store }: { lang: Locale; store: PublicStore }) {
   return (
-    <tr aria-busy="true">
+    <tr aria-busy="true" className={cardRow}>
       <StoreCell lang={lang} store={store} name={store.label ?? store.id} />
-      <td className={cell}>
+      <td className={cx(cell, tableOnly)}>
         <Skeleton className="h-5 w-16 rounded-lg" />
       </td>
-      <td className={cell}>
-        <Skeleton className="w-12" />
-      </td>
-      <td className={cell}>
-        <Skeleton className="w-9" />
-      </td>
-      {Array.from({ length: 5 }, (_, i) => (
-        <td key={i} className={kpiCell}>
-          <Skeleton className="ml-auto w-16" />
-          <Skeleton className="mt-1.5 ml-auto h-2 w-8" />
+      {KPI_KEYS.map((kpi) => (
+        <td key={kpi} className={kpiCell}>
+          <KpiLabel lang={lang} kpi={kpi} />
+          <Skeleton className="ml-auto w-16 @max-5xl:ml-0" />
+          <Skeleton className="mt-1.5 ml-auto h-2 w-8 @max-5xl:ml-0" />
         </td>
       ))}
     </tr>
@@ -378,14 +462,12 @@ export async function StoreRow({ lang, store, rp }: { lang: Locale; store: Publi
   if (!o.ok) {
     const name = store.label ?? o.status.shop?.name ?? store.domain;
     return (
-      <tr className="[&:last-child>td]:border-b-0">
-        <StoreCell lang={lang} store={store} name={name} />
-        <td className={cell}>
-          <Badge tone="critical" progress="incomplete">
-            {st.notReady}
-          </Badge>
+      <tr className={cx("[&:last-child>td]:border-b-0", cardRow)}>
+        <StoreCell lang={lang} store={store} name={name} status={<NotReadyStatus lang={lang} />} />
+        <td className={cx(cell, tableOnly)}>
+          <NotReadyStatus lang={lang} />
         </td>
-        <td className={cx(cell, "whitespace-normal")} colSpan={STORE_TABLE_COLUMNS - 2}>
+        <td className={cx(cell, "whitespace-normal", cardFull)} colSpan={STORE_TABLE_COLUMNS - 2}>
           <p className="max-w-3xl text-subdued">{statusExplanation(o.status, lang)}</p>
           <Link
             href={`/${lang}/connect?domain=${encodeURIComponent(store.domain)}`}
@@ -409,7 +491,7 @@ export async function StoreRow({ lang, store, rp }: { lang: Locale; store: Publi
   let kpiCells: ReactNode;
   if (!kpis) {
     kpiCells = (
-      <td className={cx(cell, "whitespace-normal")} colSpan={5}>
+      <td className={cx(cell, "whitespace-normal", cardFull)} colSpan={KPI_KEYS.length}>
         <p className="relative z-[1] text-negative">
           {fmt(t.loadFailed, { message: errorMessage(o.error, lang) })}
         </p>
@@ -433,9 +515,11 @@ export async function StoreRow({ lang, store, rp }: { lang: Locale; store: Publi
     kpiCells = (
       <>
         <td className={kpiCell}>
+          <KpiLabel lang={lang} kpi="totalSales" />
           <KpiValue lang={lang} metric={kpis.totalSales} format={money} withDelta={withDelta} note={salesNote} />
         </td>
         <td className={kpiCell}>
+          <KpiLabel lang={lang} kpi="orders" />
           <KpiValue
             lang={lang}
             metric={kpis.orders}
@@ -446,12 +530,15 @@ export async function StoreRow({ lang, store, rp }: { lang: Locale; store: Publi
           />
         </td>
         <td className={kpiCell}>
+          <KpiLabel lang={lang} kpi="aov" />
           <KpiValue lang={lang} metric={kpis.aov} format={money} withDelta={withDelta} note={salesNote} />
         </td>
         <td className={kpiCell}>
+          <KpiLabel lang={lang} kpi="sessions" />
           <KpiValue lang={lang} metric={kpis.sessions} format={count} withDelta={withDelta} note={sessionsNote} />
         </td>
         <td className={kpiCell}>
+          <KpiLabel lang={lang} kpi="conversion" />
           <KpiValue lang={lang} metric={kpis.conversion} format={pct} withDelta={withDelta} note={sessionsNote} />
         </td>
       </>
@@ -459,21 +546,19 @@ export async function StoreRow({ lang, store, rp }: { lang: Locale; store: Publi
   }
 
   return (
-    <tr className="group relative hover:bg-surface-hover [&:last-child>td]:border-b-0">
+    <tr className={cx("group relative hover:bg-surface-hover [&:last-child>td]:border-b-0", cardRow)}>
       <StoreCell
         lang={lang}
         store={store}
         name={name}
         href={`/${lang}/s/${store.id}/orders`}
         missingScopes={status.missingScopes}
+        shop={{ plan: status.shop.plan, currency }}
+        status={<ReadyStatus lang={lang} />}
       />
-      <td className={cell}>
-        <Badge tone="success" progress="complete">
-          {st.ready}
-        </Badge>
+      <td className={cx(cell, tableOnly)}>
+        <ReadyStatus lang={lang} />
       </td>
-      <td className={cx(cell, "whitespace-nowrap")}>{status.shop.plan}</td>
-      <td className={cx(cell, "whitespace-nowrap")}>{currency}</td>
       {kpiCells}
     </tr>
   );
@@ -489,38 +574,40 @@ export async function StoreTotals({ lang, stores, rp }: { lang: Locale; stores: 
   const withDelta = overviews.some((o) => o.ok && o.range.compare !== "none");
   if (!groups.length && zones.length < 2) return null;
 
-  const total = (c: TotalCell, format: (n: number) => string) => (
+  const total = (kpi: KpiKey, c: TotalCell, format: (n: number) => string) => (
     <td className={cx(kpiCell, "border-t border-line-strong bg-surface-muted font-semibold")}>
+      <KpiLabel lang={lang} kpi={kpi} />
       <KpiValue lang={lang} metric={c.metric} format={format} withDelta={withDelta} partial={c.partial ? t.partialTotal : undefined} />
     </td>
   );
 
   return (
-    <tfoot>
+    <tfoot className="@max-5xl:block">
       {groups.map((g) => {
         const money = (n: number) => formatMoney(n, g.currency, lang);
         const count = (n: number) => formatNumber(n, lang);
         return (
-          <tr key={g.currency}>
+          <tr key={g.currency} className={cx(cardGrid, "@max-5xl:border-t @max-5xl:border-line-strong @max-5xl:bg-surface-muted")}>
             <th
               scope="row"
-              colSpan={4}
-              className={cx(cell, "border-t border-line-strong bg-surface-muted text-left font-semibold text-ink")}
+              colSpan={STORE_TABLE_COLUMNS - KPI_KEYS.length}
+              className={cx(cell, "border-t border-line-strong bg-surface-muted text-left font-semibold text-ink", cardFull)}
             >
               {fmt(t.totalFor, { currency: g.currency })}
               <span className="ml-2 text-xs font-normal text-subdued">{fmt(t.totalStores, { count: g.stores })}</span>
             </th>
-            {total(g.totalSales, money)}
-            {total(g.orders, count)}
-            {total(g.aov, money)}
-            {total(g.sessions, count)}
-            {total(g.conversion, (n) => formatPercent(n, lang, 2))}
+            {total("totalSales", g.totalSales, money)}
+            {total("orders", g.orders, count)}
+            {total("aov", g.aov, money)}
+            {total("sessions", g.sessions, count)}
+            {total("conversion", g.conversion, (n) => formatPercent(n, lang, 2))}
           </tr>
         );
       })}
       {zones.length > 1 ? (
-        <tr>
-          <td colSpan={STORE_TABLE_COLUMNS} className="px-4 py-2 text-xs text-subdued">
+        // a block in the card layout, so the note wraps to the card's width instead of the table's
+        <tr className="@max-5xl:block">
+          <td colSpan={STORE_TABLE_COLUMNS} className="px-4 py-2 text-xs text-subdued @max-5xl:block">
             {fmt(t.tzNote, { zones: zones.join(", ") })}
           </td>
         </tr>

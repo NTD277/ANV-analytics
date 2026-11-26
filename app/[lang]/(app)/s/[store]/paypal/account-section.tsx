@@ -6,7 +6,7 @@ import { CursorPagination, hrefWith } from "@/components/ui/nav";
 import { Badge, Banner, Card, cx, EmptyState, Table, Td, Th, type BadgeTone } from "@/components/ui/primitives";
 import type { ResolvedRange } from "@/lib/date-range";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
-import { fmt, type Locale } from "@/lib/i18n/config";
+import { fmt, intlLocale, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { paypalMessages } from "@/lib/i18n/messages/paypal";
 import { getStorePaypalActivity, listStorePaypalPayments, ordersSince, ownTransactions, parsePaypalView } from "@/lib/paypal/attribution";
@@ -74,26 +74,29 @@ export async function PaypalWithdrawalsCard({ ctx, range }: { ctx: StoreContext;
   const withdrawals = res.data.rows.filter((r) => r.group === "withdrawal" && r.status !== "D");
   const totals = totalsByCurrency(withdrawals, (r) => ({ amount: -r.gross, fee: -r.fee, net: -r.net }));
   const last = withdrawals[0];
+  // a stat card like Payouts' balance: small label, the total (or a faint dash), one line of detail
+  const detail = withdrawals.length
+    ? `${fmt(t.withdrawalsCount, { count: formatNumber(withdrawals.length, ctx.lang) })}` +
+      `${last ? ` · ${fmt(t.lastWithdrawal, { date: formatDate(last.date, ctx.timeZone, ctx.lang) })}` : ""} · `
+    : `${t.noWithdrawals} `;
   return (
-    <Card title={t.withdrawalsTitle} className="ring-1 ring-accent/30">
-      {withdrawals.length ? (
-        <>
-          <div className="flex flex-wrap items-baseline gap-x-5">
-            {totals.map((x) => (
-              <p key={x.currency} className="text-2xl leading-8 font-semibold text-ink tnum">
-                {formatMoney(x.amount, x.currency, ctx.lang)}
-              </p>
-            ))}
-          </div>
-          <p className="text-xs text-subdued">
-            {fmt(t.withdrawalsCount, { count: formatNumber(withdrawals.length, ctx.lang) })}
-            {last ? ` · ${fmt(t.lastWithdrawal, { date: formatDate(last.date, ctx.timeZone, ctx.lang) })}` : ""}
-          </p>
-        </>
-      ) : (
-        <p className="text-subdued">{t.noWithdrawals}</p>
-      )}
-      <p className="mt-3 text-xs text-subdued">{t.withdrawalsHint}</p>
+    <Card>
+      <h2 className="text-xs text-subdued">{t.withdrawalsTitle}</h2>
+      <div className="flex flex-wrap items-baseline gap-x-5">
+        {withdrawals.length ? (
+          totals.map((x) => (
+            <p key={x.currency} className="text-2xl leading-8 font-semibold text-ink tnum">
+              {formatMoney(x.amount, x.currency, ctx.lang)}
+            </p>
+          ))
+        ) : (
+          <p className="text-2xl leading-8 font-semibold text-faint">—</p>
+        )}
+      </div>
+      <p className="mt-0.5 text-xs text-subdued">
+        {detail}
+        {t.withdrawalsHint}
+      </p>
     </Card>
   );
 }
@@ -343,6 +346,81 @@ export function PaypalSummaryCard({ rows, lang }: { rows: PaypalTxn[]; lang: Loc
   );
 }
 
+/* ------------------------------------------------------------------ activity table (also used by ./account/activity.tsx) */
+
+const clockFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** "21:40" / "9:40 PM" in `timeZone`. */
+function formatClock(iso: string, timeZone: string, lang: Locale): string {
+  const key = `${lang}|${timeZone}`;
+  let f = clockFormats.get(key);
+  if (!f) {
+    f = new Intl.DateTimeFormat(intlLocale[lang], { timeZone, hour: "numeric", minute: "2-digit" });
+    clockFormats.set(key, f);
+  }
+  return f.format(new Date(iso));
+}
+
+/** A transaction's date cell content: the time over the date (narrower than one "Nov 25, 2026, 9:40 PM" line). */
+export function TxnWhen({ iso, timeZone, lang }: { iso: string; timeZone: string; lang: Locale }) {
+  return (
+    <span className="flex flex-col leading-4">
+      <span>{formatClock(iso, timeZone, lang)}</span>
+      <span className="text-xs">{formatDate(iso, timeZone, lang)}</span>
+    </span>
+  );
+}
+
+/** PayPal's S / P / D / V status as a badge. */
+export function TxnStatusBadge({ status, lang }: { status: string; lang: Locale }) {
+  const st = paypalMessages[lang] as Record<string, string>;
+  return <Badge tone={PP_STATUS_TONE[status] ?? "neutral"}>{st[`pst_${status}`] ?? (status || "—")}</Badge>;
+}
+
+/** The event's label, with the transaction ID (shown in its own line only on wide tables) as its tooltip. */
+export function TxnLabel({ txn, lang }: { txn: PaypalTxn; lang: Locale }) {
+  const t = paypalMessages[lang];
+  return <span title={`${t.transactionId}: ${txn.id} (${txn.code})`}>{eventLabel(txn.code, txn.group, lang)}</span>;
+}
+
+/**
+ * Under the net while the Gross (from @md) and Fee (from @xl) columns are hidden — both tables hide them at those
+ * widths. Only when they tell something: net = gross + fee, so with no fee the gross is the net.
+ */
+export function NetParts({ txn, lang }: { txn: PaypalTxn; lang: Locale }) {
+  const t = paypalMessages[lang];
+  return (
+    <>
+      {txn.gross !== txn.net ? (
+        <span className="block text-xs text-subdued @md:hidden">
+          {t.gross} <span className="tnum">{formatMoney(txn.gross, txn.currency, lang)}</span>
+        </span>
+      ) : null}
+      {txn.fee !== 0 ? (
+        <span className="block text-xs text-subdued @xl:hidden">
+          {t.fee} <span className="tnum">{formatMoney(txn.fee, txn.currency, lang)}</span>
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Columns shown from these widths of the table itself up (container queries on the wrapper: with the sidebar, the
+ * viewport says little about the room the table has — a 768px tablet leaves it ~480px, a phone ~358px).
+ * Narrow tables keep the event and the net; what the hidden columns hold goes under them: the date and the order
+ * (or invoice ID) and the name under the event, the gross and fee under the net. A non-completed status sits next
+ * to the event until the Status column shows.
+ */
+const COL = {
+  gross: "hidden @md:table-cell",
+  fee: "hidden @xl:table-cell",
+  date: "hidden @2xl:table-cell",
+  invoice: "hidden @4xl:table-cell",
+  status: "hidden @min-[58rem]:table-cell",
+  name: "hidden @min-[68rem]:table-cell",
+} as const;
+
 function ActivityTable({
   rows,
   ctx,
@@ -353,70 +431,113 @@ function ActivityTable({
   orderByInvoice: Record<string, { id: string; name: string }>;
 }) {
   const t = paypalMessages[ctx.lang];
-  const st = t as Record<string, string>;
   return (
-    <Table>
-      <thead>
-        <tr>
-          <Th>{t.date}</Th>
-          <Th>{t.event}</Th>
-          <Th>{t.status}</Th>
-          <Th>{t.counterparty}</Th>
-          <Th>{t.invoice}</Th>
-          <Th align="right">{t.gross}</Th>
-          <Th align="right">{t.fee}</Th>
-          <Th align="right">{t.net}</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r, i) => {
-          const order = r.invoiceId ? orderByInvoice[r.invoiceId] : undefined;
-          return (
-            <tr
-              key={`${r.id}-${i}`}
-              className={cx("hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
-            >
-              <Td className="text-subdued">{formatDateTime(r.date, ctx.timeZone, ctx.lang)}</Td>
-              <Td>
-                <span className="flex flex-col leading-4">
-                  <span className={cx("text-ink", r.group === "withdrawal" && "font-semibold")}>{eventLabel(r.code, r.group, ctx.lang)}</span>
-                  <span className="font-mono text-[11px] text-faint" title={t.transactionId}>
-                    {r.code} · {r.id}
-                  </span>
-                </span>
-              </Td>
-              <Td>
-                <Badge tone={PP_STATUS_TONE[r.status] ?? "neutral"}>{st[`pst_${r.status}`] ?? (r.status || "—")}</Badge>
-              </Td>
-              <Td className="max-w-56 truncate">
-                <span title={r.item ?? undefined}>{r.name ?? "—"}</span>
-              </Td>
-              <Td>
-                {order ? (
+    <div className="@container">
+      <Table>
+        <thead>
+          <tr>
+            <Th className={COL.date}>{t.date}</Th>
+            {/* the Date cell (first:pl-4) is hidden on narrow tables: the event is the first column then */}
+            <Th className="@max-2xl:pl-4">{t.event}</Th>
+            <Th className={COL.status}>{t.status}</Th>
+            <Th className={COL.name}>{t.counterparty}</Th>
+            <Th className={COL.invoice}>{t.invoice}</Th>
+            <Th align="right" className={COL.gross}>
+              {t.gross}
+            </Th>
+            <Th align="right" className={COL.fee}>
+              {t.fee}
+            </Th>
+            <Th align="right">{t.net}</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => {
+            const order = r.invoiceId ? orderByInvoice[r.invoiceId] : undefined;
+            // the Invoice column's content, for the line under the event while that column is hidden
+            const ref = order ? (
+              <Link href={`${ctx.base}/orders/${order.id}`} className="font-medium text-accent hover:underline" title={t.matchHint}>
+                {order.name}
+              </Link>
+            ) : r.invoiceId ? (
+              <span className="font-mono [overflow-wrap:anywhere]" title={t.invoice}>
+                {r.invoiceId}
+              </span>
+            ) : null;
+            return (
+              <tr
+                key={`${r.id}-${i}`}
+                className={cx("hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
+              >
+                <Td className={cx(COL.date, "text-subdued")}>
+                  <TxnWhen iso={r.date} timeZone={ctx.timeZone} lang={ctx.lang} />
+                </Td>
+                <Td wrap className="@max-2xl:pl-4">
                   <span className="flex flex-col leading-4">
-                    <Link href={`${ctx.base}/orders/${order.id}`} className="font-medium text-accent hover:underline" title={t.matchHint}>
-                      {order.name}
-                    </Link>
-                    <span className="font-mono text-[11px] text-faint">{r.invoiceId}</span>
+                    <span className={cx("text-ink", r.group === "withdrawal" && "font-semibold")}>
+                      <TxnLabel txn={r} lang={ctx.lang} />
+                      {r.status && r.status !== "S" ? (
+                        <span className="ml-1.5 inline-block align-middle @min-[58rem]:hidden">
+                          <TxnStatusBadge status={r.status} lang={ctx.lang} />
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="hidden font-mono text-[11px] text-subdued @2xl:block" title={t.transactionId}>
+                      {r.code} · {r.id}
+                    </span>
+                    {/* the hidden Date (below @2xl) and Invoice (below @4xl) columns */}
+                    <span className={cx("text-[11px] text-subdued", ref ? "@4xl:hidden" : "@2xl:hidden")}>
+                      <span className="@2xl:hidden">{formatDateTime(r.date, ctx.timeZone, ctx.lang)}</span>
+                      {ref ? (
+                        <>
+                          <span className="@2xl:hidden"> · </span>
+                          {ref}
+                        </>
+                      ) : null}
+                    </span>
+                    {r.name ? (
+                      <span className="text-[11px] text-subdued @min-[68rem]:hidden" title={r.item ?? undefined}>
+                        {r.name}
+                      </span>
+                    ) : null}
                   </span>
-                ) : (
-                  <span className="font-mono text-xs text-subdued">{r.invoiceId ?? "—"}</span>
-                )}
-              </Td>
-              <Td align="right">
-                <Money value={r.gross} currency={r.currency} lang={ctx.lang} />
-              </Td>
-              <Td align="right">
-                <Money value={r.fee} currency={r.currency} lang={ctx.lang} muted />
-              </Td>
-              <Td align="right">
-                <Money value={r.net} currency={r.currency} lang={ctx.lang} strong />
-              </Td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </Table>
+                </Td>
+                <Td className={COL.status}>
+                  <TxnStatusBadge status={r.status} lang={ctx.lang} />
+                </Td>
+                <Td className={COL.name}>
+                  <span className="block max-w-48 truncate" title={r.item ?? undefined}>
+                    {r.name ?? "—"}
+                  </span>
+                </Td>
+                <Td className={COL.invoice}>
+                  {order ? (
+                    <span className="flex flex-col leading-4">
+                      <Link href={`${ctx.base}/orders/${order.id}`} className="font-medium text-accent hover:underline" title={t.matchHint}>
+                        {order.name}
+                      </Link>
+                      <span className="font-mono text-[11px] text-subdued">{r.invoiceId}</span>
+                    </span>
+                  ) : (
+                    <span className="font-mono text-xs text-subdued">{r.invoiceId ?? "—"}</span>
+                  )}
+                </Td>
+                <Td align="right" className={COL.gross}>
+                  <Money value={r.gross} currency={r.currency} lang={ctx.lang} />
+                </Td>
+                <Td align="right" className={COL.fee}>
+                  <Money value={r.fee} currency={r.currency} lang={ctx.lang} muted />
+                </Td>
+                <Td align="right">
+                  <Money value={r.net} currency={r.currency} lang={ctx.lang} strong />
+                  <NetParts txn={r} lang={ctx.lang} />
+                </Td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </Table>
+    </div>
   );
 }
 

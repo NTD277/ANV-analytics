@@ -27,21 +27,31 @@ export function Page({
 }) {
   return (
     <div className={cx("mx-auto w-full px-4 py-5 sm:px-6", wide ? "max-w-[1400px]" : "max-w-[1200px]")}>
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        {backHref ? (
-          <Link
-            href={backHref}
-            className="grid size-7 place-items-center rounded-lg text-subdued hover:bg-black/5"
-            aria-label="Back"
-          >
-            <IconChevronLeft />
-          </Link>
-        ) : null}
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-xl leading-7 font-bold text-ink">{title}</h1>
-          {subtitle ? <div className="text-subdued">{subtitle}</div> : null}
+      {/*
+        items-start: the back chevron and the actions line up with the title line, not with the middle of a
+        title + subtitle block. The title group's width is the title's own width (flex-auto, the subtitle doesn't
+        count), so the actions sit beside a title that fits and move below a long one instead of truncating it.
+      */}
+      <div className="mb-4 flex flex-wrap items-start gap-3">
+        <div className="flex min-w-0 flex-auto items-start gap-2">
+          {backHref ? (
+            <Link
+              href={backHref}
+              // size-7 = the h1's leading-7: centred on the title line
+              className="grid size-7 shrink-0 place-items-center rounded-lg text-subdued hover:bg-black/5"
+              aria-label="Back"
+            >
+              <IconChevronLeft />
+            </Link>
+          ) : null}
+          <div className="min-w-0 flex-auto">
+            <h1 className="truncate text-xl leading-7 font-bold text-ink">{title}</h1>
+            {/* w-0 min-w-full: a long subtitle wraps inside the title's column instead of widening it */}
+            {subtitle ? <div className="w-0 min-w-full text-subdued">{subtitle}</div> : null}
+          </div>
         </div>
-        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+        {/* -mt-0.5: the 32px buttons are centred on the 28px title line */}
+        {actions ? <div className="-mt-0.5 flex max-w-full flex-wrap items-center gap-2">{actions}</div> : null}
       </div>
       <div className="flex flex-col gap-4">{children}</div>
     </div>
@@ -152,6 +162,14 @@ export function Button({
   return <button className={cx(buttonClass(variant, size), className)} {...rest} />;
 }
 
+/**
+ * A header/toolbar button that shows only its icon on phones (< sm), so a page's actions fit one row:
+ * add `iconOnlyBelowSm` to the button, wrap its label in `<span className={labelBelowSm}>` (screen readers still
+ * read it) and give the button `title={label}` for the tooltip.
+ */
+export const iconOnlyBelowSm = "max-sm:w-8 max-sm:px-0";
+export const labelBelowSm = "max-sm:sr-only";
+
 export function LinkButton({
   variant = "secondary",
   size = "md",
@@ -201,15 +219,25 @@ export function Td({
   children,
   align = "left",
   className,
+  colSpan,
+  wrap = false,
 }: {
   children?: ReactNode;
   align?: "left" | "right" | "center";
   className?: string;
+  colSpan?: number;
+  /**
+   * Let the text wrap. Cells are nowrap by default, and a `whitespace-normal` in `className` can't override that
+   * (same specificity; Tailwind emits `whitespace-nowrap` after `whitespace-normal`).
+   */
+  wrap?: boolean;
 }) {
   return (
     <td
+      colSpan={colSpan}
       className={cx(
-        "h-10 border-b border-line px-3 py-1.5 whitespace-nowrap first:pl-4 last:pr-4",
+        "h-10 border-b border-line px-3 py-1.5 first:pl-4 last:pr-4",
+        !wrap && "whitespace-nowrap",
         align === "right" && "tnum text-right",
         align === "center" && "text-center",
         className,

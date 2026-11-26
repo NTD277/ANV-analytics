@@ -45,17 +45,134 @@ export type StoreConfig = {
   sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
   /** Google Sheets destination of the Orders export (env stores only); monthly=false opts out of the daily cron. */
   ordersSheet?: { spreadsheet?: string; monthly?: boolean };
-  /** Google Sheets destination of the PayPal export (env stores only); monthly=false opts out of the daily cron. */
-  paypalSheet?: { spreadsheet?: string; monthly?: boolean };
+  /**
+   * Google Sheets destination of the PayPal exports (env stores only); monthly=false opts the store's PayPal tabs out
+   * of the daily cron, accountMonthly=false the PayPal account's tabs (see PaypalAccount.monthly).
+   */
+  paypalSheet?: PaypalSheetConfig;
   source: "env" | "file";
   createdAt: string;
 };
 
 /**
- * One PayPal account used by several stores (same PAYPAL_EMAIL, or the same PayPal client ID). `lead` = the store
- * whose credentials read the account, so every store of the group shares one PayPal read (and its cache).
+ * The PayPal account a store's PayPal is read through, when it isn't simply the store's own credentials: an account
+ * of its own (PAYPAL_ACCOUNT_<KEY>_*, matched by email) or one shared by several stores (same PAYPAL_EMAIL, or the
+ * same PayPal client ID). `lead` = the id the account is read as — the env account's id ("pp.<key>") or the store
+ * whose credentials read it — so every store using it shares one PayPal read (and its cache).
  */
-export type PaypalAccount = { lead: string; stores: string[] };
+export type PaypalAccount = {
+  lead: string;
+  /** Stores using the account (this one included). More than one = shared (see isPaypalShared). */
+  stores: string[];
+  /** The account's email (lowercase) when the group is keyed by PAYPAL_EMAIL; null when only the client ID links it. */
+  email: string | null;
+  /** False when any store of the group turned the account's daily export off (PAYPAL_ACCOUNT_SHEET_MONTHLY=0). */
+  monthly: boolean;
+};
+
+export type PaypalSheetConfig = { spreadsheet?: string; monthly?: boolean; accountMonthly?: boolean };
+
+/** Several stores use this store's PayPal account (their transactions are told apart by order). */
+export function isPaypalShared(store: Pick<StoreConfig, "paypalAccount">): boolean {
+  return (store.paypalAccount?.stores.length ?? 0) > 1;
+}
+
+/**
+ * A PayPal account configured on its own, without a Shopify store (user's choice, 2026-11-16):
+ *   PAYPAL_ACCOUNT_<KEY>_EMAIL, PAYPAL_ACCOUNT_<KEY>_CLIENT_ID, PAYPAL_ACCOUNT_<KEY>_CLIENT_SECRET
+ *   optional: PAYPAL_ACCOUNT_<KEY>_SANDBOX=1, PAYPAL_ACCOUNT_<KEY>_SHEET_ID (another PayPal spreadsheet),
+ *             PAYPAL_ACCOUNT_<KEY>_SHEET_MONTHLY=0 (no daily export)
+ * Stores whose PAYPAL_EMAIL (or PayPal client ID) is the account's use it — they need no PayPal credentials.
+ */
+export type EnvPaypalAccount = {
+  /** "pp.<key>" — never a store id (store ids have no dots). */
+  id: string;
+  email: string;
+  paypal: PayPalCredentials;
+  spreadsheet?: string;
+  monthly: boolean;
+};
+
+const ENV_ACCOUNT_PREFIX = "pp.";
+
+let envAccountsCache: { key: string; accounts: EnvPaypalAccount[] } | null = null;
+
+/** A PayPal account's variables, by the PAYPAL_ACCOUNT_<KEY>_ suffix (EMAIL, CLIENT_ID, …). */
+type AccountVars = { name: string; key: string; get: (suffix: string) => string | undefined };
+
+/** SHOPIFY_STORE_<KEY>_ variables read for a PayPal account when <KEY> has no _DOMAIN (no Shopify store). */
+const STORE_STYLE: Record<string, string> = {
+  EMAIL: "PAYPAL_EMAIL",
+  CLIENT_ID: "PAYPAL_CLIENT_ID",
+  CLIENT_SECRET: "PAYPAL_CLIENT_SECRET",
+  SANDBOX: "PAYPAL_SANDBOX",
+  SHEET_ID: "PAYPAL_SHEET_ID",
+  SHEET_MONTHLY: "PAYPAL_ACCOUNT_SHEET_MONTHLY",
+};
+
+/**
+ * PayPal accounts configured without a store, parsed once per configuration (problems are logged once, by variable
+ * name only): PAYPAL_ACCOUNT_<KEY>_*, and — the same thing written the stores' way (user's .env, 2026-11-18) —
+ * SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL / _PAYPAL_CLIENT_ID / _PAYPAL_CLIENT_SECRET with no SHOPIFY_STORE_<KEY>_DOMAIN
+ * (a key without a domain is no Shopify store, so its PayPal would otherwise be ignored). PAYPAL_ACCOUNT_ ones win
+ * on the same key, email or client ID.
+ */
+export function readEnvPaypalAccounts(): EnvPaypalAccount[] {
+  const vars = Object.keys(process.env)
+    .filter((k) => k.startsWith("PAYPAL_ACCOUNT_") || (k.startsWith("SHOPIFY_STORE_") && (k.includes("_PAYPAL_") || k.endsWith("_DOMAIN"))))
+    .sort();
+  const cacheKey = JSON.stringify(vars.map((k) => [k, process.env[k]]));
+  if (envAccountsCache?.key === cacheKey) return envAccountsCache.accounts;
+  const value = (k: string) => process.env[k]?.trim() || undefined;
+  const sources: AccountVars[] = [];
+  for (const name of vars) {
+    const m = name.match(/^PAYPAL_ACCOUNT_([A-Z0-9_]+?)_EMAIL$/);
+    if (m) sources.push({ name: `PAYPAL_ACCOUNT_${m[1]}`, key: m[1], get: (s) => value(`PAYPAL_ACCOUNT_${m[1]}_${s}`) });
+  }
+  const storeKeys = new Set<string>();
+  for (const name of vars) {
+    const m = name.match(/^SHOPIFY_STORE_([A-Z0-9_]+?)_PAYPAL_(?:EMAIL|CLIENT_ID|CLIENT_SECRET)$/);
+    if (m && !value(`SHOPIFY_STORE_${m[1]}_DOMAIN`)) storeKeys.add(m[1]);
+  }
+  for (const k of [...storeKeys].sort()) {
+    sources.push({ name: `SHOPIFY_STORE_${k}`, key: k, get: (s) => value(`SHOPIFY_STORE_${k}_${STORE_STYLE[s] ?? s}`) });
+  }
+  const out: EnvPaypalAccount[] = [];
+  for (const src of sources) {
+    const storeStyle = src.name.startsWith("SHOPIFY_STORE_");
+    const email = normalizeEmail(src.get("EMAIL"))?.toLowerCase();
+    const clientId = src.get("CLIENT_ID");
+    const clientSecret = src.get("CLIENT_SECRET");
+    if (!email || !clientId || !clientSecret) {
+      console.error(
+        storeStyle
+          ? `[stores] ${src.name}: no _DOMAIN, so it is read as a PayPal account without a store — needs _PAYPAL_EMAIL (an email address), _PAYPAL_CLIENT_ID and _PAYPAL_CLIENT_SECRET — ignoring it`
+          : `[stores] ${src.name}: needs _EMAIL (an email address), _CLIENT_ID and _CLIENT_SECRET — ignoring it`,
+      );
+      continue;
+    }
+    const id = ENV_ACCOUNT_PREFIX + src.key.toLowerCase();
+    if (out.some((a) => a.id === id || a.email === email || a.paypal.clientId === clientId)) {
+      console.error(`[stores] ${src.name}: another PayPal account without a store has the same key, email or client ID — ignoring it`);
+      continue;
+    }
+    out.push({
+      id,
+      email,
+      paypal: { clientId, clientSecret, sandbox: src.get("SANDBOX") === "1" || src.get("SANDBOX") === "true" },
+      spreadsheet: src.get("SHEET_ID"),
+      monthly: !/^(0|false|off|no)$/i.test(src.get("SHEET_MONTHLY") ?? ""),
+    });
+  }
+  envAccountsCache = { key: cacheKey, accounts: out };
+  return out;
+}
+
+/** Credentials of a PayPal account read as `id` that isn't a store (PAYPAL_ACCOUNT_<KEY>_*), else null. */
+export function getEnvPaypalAccount(id: string): EnvPaypalAccount | null {
+  if (!id.startsWith(ENV_ACCOUNT_PREFIX)) return null;
+  return readEnvPaypalAccounts().find((a) => a.id === id) ?? null;
+}
 
 /** Safe-to-render subset (no secrets). */
 export type PublicStore = {
@@ -85,7 +202,7 @@ export function toPublicStore(s: StoreConfig): PublicStore {
     clientIdTail: s.clientId.slice(-6),
     hasPayPal: Boolean(s.paypal),
     paypalSandbox: Boolean(s.paypal?.sandbox),
-    paypalSharedWith: s.paypalAccount?.stores ?? null,
+    paypalSharedWith: isPaypalShared(s) ? s.paypalAccount!.stores : null,
     paypalSource: s.paypalAccount?.lead ?? s.id,
     source: s.source,
     createdAt: s.createdAt,
@@ -95,26 +212,69 @@ export function toPublicStore(s: StoreConfig): PublicStore {
 /**
  * Stores using the same PayPal account: the same PAYPAL_EMAIL (case-insensitive), or the same PayPal client ID
  * (a store that only has the credentials joins the email of a store that has both). Within a group, a store
- * without credentials uses those of the group's lead (the first store, by id, that has them).
+ * without credentials uses those of the group's lead (the first store, by id, that has them). A group whose email
+ * is a PAYPAL_ACCOUNT_<KEY>_EMAIL uses that account's credentials and is read as the account — even a single store.
  */
-export function linkPaypalAccounts(stores: StoreConfig[]): StoreConfig[] {
+export function linkPaypalAccounts(stores: StoreConfig[], accounts: EnvPaypalAccount[] = []): StoreConfig[] {
+  const accountByEmail = new Map(accounts.map((a) => [a.email, a]));
+  const accountEmailOfClient = new Map(accounts.map((a) => [a.paypal.clientId, a.email]));
   const emailOfClient = new Map<string, string>();
-  for (const s of stores) if (s.paypal && s.paypalEmail) emailOfClient.set(s.paypal.clientId, s.paypalEmail.toLowerCase());
-  const keyOf = (s: StoreConfig) =>
-    s.paypalEmail?.toLowerCase() ?? (s.paypal ? (emailOfClient.get(s.paypal.clientId) ?? `client:${s.paypal.clientId}`) : null);
+  for (const s of stores) if (s.paypal && s.paypalEmail && !emailOfClient.has(s.paypal.clientId)) emailOfClient.set(s.paypal.clientId, s.paypalEmail.toLowerCase());
+  // A store whose PayPal app is a configured account's uses that account, whatever PAYPAL_EMAIL it declares (a PayPal
+  // account can have several emails); stores declaring that same other email follow it.
+  const alias = new Map<string, string>();
+  for (const s of stores) {
+    const accountEmail = s.paypal ? accountEmailOfClient.get(s.paypal.clientId) : undefined;
+    const own = s.paypalEmail?.toLowerCase();
+    if (accountEmail && own && own !== accountEmail && !accountByEmail.has(own)) alias.set(own, accountEmail);
+  }
+  const keyOf = (s: StoreConfig) => {
+    const accountEmail = s.paypal ? accountEmailOfClient.get(s.paypal.clientId) : undefined;
+    if (accountEmail) return accountEmail;
+    const own = s.paypalEmail?.toLowerCase();
+    if (own) return alias.get(own) ?? own;
+    return s.paypal ? (emailOfClient.get(s.paypal.clientId) ?? `client:${s.paypal.clientId}`) : null;
+  };
   const groups = new Map<string, StoreConfig[]>();
   for (const s of stores) {
     const key = keyOf(s);
     if (key) groups.set(key, [...(groups.get(key) ?? []), s]);
   }
+  const optedOut = (group: StoreConfig[]) => group.some((g) => g.paypalSheet?.accountMonthly === false);
   return stores.map((s) => {
     const key = keyOf(s);
     const group = key ? (groups.get(key) ?? []) : [];
+    // the store's PayPal account is configured on its own: its credentials, read as the account
+    const account = key ? accountByEmail.get(key) : undefined;
+    if (account) {
+      const paypalAccount: PaypalAccount = {
+        lead: account.id,
+        stores: group.map((g) => g.id).sort(),
+        email: account.email,
+        monthly: account.monthly && !optedOut(group),
+      };
+      return { ...s, paypal: account.paypal, paypalAccount };
+    }
     if (group.length < 2) return s;
     const lead = group.filter((g) => g.paypal).sort((a, b) => a.id.localeCompare(b.id))[0];
     if (!lead?.paypal) return s; // nobody in the group can read the account
-    return { ...s, paypal: s.paypal ?? lead.paypal, paypalAccount: { lead: lead.id, stores: group.map((g) => g.id).sort() } };
+    const paypalAccount: PaypalAccount = {
+      lead: lead.id,
+      stores: group.map((g) => g.id).sort(),
+      email: key!.startsWith("client:") ? null : key!,
+      monthly: !optedOut(group),
+    };
+    return { ...s, paypal: s.paypal ?? lead.paypal, paypalAccount };
   });
+}
+
+/**
+ * Name of the PayPal account `lead` reads (the group's lead, or a store with its own account): its email, else
+ * "<store> PayPal account". The "PayPal account" page shows it; its Google Sheets tabs are named after it.
+ */
+export function paypalAccountName(lead: StoreConfig, fallbackName?: string): string {
+  const email = lead.paypalAccount?.email ?? lead.paypalEmail?.toLowerCase();
+  return (email ?? `${(lead.label || fallbackName || lead.domain).trim()} PayPal account`).slice(0, 100);
 }
 
 type FileStore = {
@@ -229,8 +389,8 @@ type EnvStore = {
   sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
   /** Spreadsheet ID or URL for the Orders export (default GOOGLE_ORDERS_SHEET_ID). */
   ordersSheet?: { spreadsheet?: string; monthly?: boolean };
-  /** Spreadsheet ID or URL for the PayPal export (default GOOGLE_PAYPAL_SHEET_ID). */
-  paypalSheet?: { spreadsheet?: string; monthly?: boolean };
+  /** Spreadsheet ID or URL for the PayPal exports (default GOOGLE_PAYPAL_SHEET_ID). */
+  paypalSheet?: PaypalSheetConfig;
 };
 
 let envCache: { raw: string; stores: StoreConfig[] } | null = null;
@@ -243,7 +403,8 @@ let envCache: { raw: string; stores: StoreConfig[] } | null = null;
  *             SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_SECRET, SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX=1,
  *             SHOPIFY_STORE_<KEY>_SHEET_ID, SHOPIFY_STORE_<KEY>_SHEET_TAB, SHOPIFY_STORE_<KEY>_SHEET_MONTHLY (Google Sheets export)
  *             SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID, SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY (Orders → Google Sheets)
- *             SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID, SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY (PayPal → Google Sheets)
+ *             SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID, SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY (PayPal → Google Sheets),
+ *             SHOPIFY_STORE_<KEY>_PAYPAL_ACCOUNT_SHEET_MONTHLY (the PayPal account's daily export)
  * Legacy/alternative: SHOPIFY_STORES = JSON array of EnvStore.
  */
 function collectPrefixedEnvStores(): EnvStore[] {
@@ -277,8 +438,12 @@ function collectPrefixedEnvStores(): EnvStore[] {
           ? { spreadsheet: env("ORDERS_SHEET_ID"), monthly: !/^(0|false|off|no)$/i.test(env("ORDERS_SHEET_MONTHLY") ?? "") }
           : undefined,
       paypalSheet:
-        env("PAYPAL_SHEET_ID") || env("PAYPAL_SHEET_MONTHLY")
-          ? { spreadsheet: env("PAYPAL_SHEET_ID"), monthly: !/^(0|false|off|no)$/i.test(env("PAYPAL_SHEET_MONTHLY") ?? "") }
+        env("PAYPAL_SHEET_ID") || env("PAYPAL_SHEET_MONTHLY") || env("PAYPAL_ACCOUNT_SHEET_MONTHLY")
+          ? {
+              spreadsheet: env("PAYPAL_SHEET_ID"),
+              monthly: !/^(0|false|off|no)$/i.test(env("PAYPAL_SHEET_MONTHLY") ?? ""),
+              accountMonthly: !/^(0|false|off|no)$/i.test(env("PAYPAL_ACCOUNT_SHEET_MONTHLY") ?? ""),
+            }
           : undefined,
     });
   }
@@ -323,7 +488,9 @@ function readEnvStores(): StoreConfig[] {
         : undefined,
       sheet: s.sheet ? { spreadsheet: s.sheet.spreadsheet, tab: s.sheet.tab, monthly: s.sheet.monthly } : undefined,
       ordersSheet: s.ordersSheet ? { spreadsheet: s.ordersSheet.spreadsheet, monthly: s.ordersSheet.monthly } : undefined,
-      paypalSheet: s.paypalSheet ? { spreadsheet: s.paypalSheet.spreadsheet, monthly: s.paypalSheet.monthly } : undefined,
+      paypalSheet: s.paypalSheet
+        ? { spreadsheet: s.paypalSheet.spreadsheet, monthly: s.paypalSheet.monthly, accountMonthly: s.paypalSheet.accountMonthly }
+        : undefined,
       source: "env",
       createdAt: "1970-01-01T00:00:00.000Z",
     });
@@ -346,7 +513,7 @@ export async function listStores(): Promise<StoreConfig[]> {
   const seen = new Set(env.map((s) => s.domain));
   const file = (await readFileStores()).filter((s) => !seen.has(s.domain));
   const demo = demoStoreConfig();
-  return linkPaypalAccounts(demo ? [...env, ...file, demo] : [...env, ...file]);
+  return linkPaypalAccounts(demo ? [...env, ...file, demo] : [...env, ...file], readEnvPaypalAccounts());
 }
 
 export async function getStore(id: string): Promise<StoreConfig | null> {

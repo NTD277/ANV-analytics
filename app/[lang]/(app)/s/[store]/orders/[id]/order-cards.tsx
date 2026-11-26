@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ReactNode } from "react";
 import { gatewayLabel } from "@/components/orders/format";
 import { channelLabel, enumLabel, PaymentBadge, RiskBadge, TransactionStatusBadge } from "@/components/orders/status";
@@ -10,7 +11,7 @@ import type { Address, Money, OrderDetail, OrderTransaction } from "@/lib/shopif
 
 /** Order detail cards (server components). Every customer field is null-safe (PCD redaction / guest / POS). */
 
-type Ctx = { t: OrdersMessages; lang: Locale; tz: string };
+type Ctx = { t: OrdersMessages; lang: Locale; tz: string; productHref?: (productId: string) => string };
 
 const isHttpUrl = (u: string | null | undefined): u is string => Boolean(u && /^https?:\/\//i.test(u));
 const nonZero = (m: Money | null): m is Money => m != null && Number(m.amount) !== 0;
@@ -20,18 +21,42 @@ const money = (m: Money, lang: Locale, sign?: "negative") =>
 /* ------------------------------------------------------------------ items */
 
 export function ItemsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
-  const { t, lang } = ctx;
+  const { t, lang, productHref } = ctx;
   return (
     <Card title={t.itemsCard} padded={false}>
-      <ul className="divide-y divide-line px-4 pb-1">
+      {/*
+        Rows are a grid sized by the card's own width (it is 2/3 of the page from lg, and the app sidebar
+        narrows it further): below 32rem  thumb | title, variant, SKU | line total  with "price × qty" under
+        the title; from 32rem one line  thumb | title | price × qty | total.
+      */}
+      <ul className="@container divide-y divide-line px-4 pb-1">
         {order.lineItems.map((li) => {
           const discounted = Number(li.discountedUnitPrice.amount) < Number(li.originalUnitPrice.amount);
           const removed = li.currentQuantity < li.quantity;
+          // the read-only product page; a deleted product (or no read_products) has no link
+          const href = li.productId && productHref ? productHref(li.productId) : null;
           return (
-            <li key={li.id} className="flex flex-wrap items-start gap-3 py-3 sm:flex-nowrap">
-              <Thumb src={li.image?.url} alt={li.image?.altText || li.title} />
-              <div className="min-w-0 flex-1">
-                <p className="font-medium text-ink">{li.title}</p>
+            <li
+              key={li.id}
+              className="grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 py-3 @lg:grid-cols-[2.5rem_minmax(0,1fr)_auto_6rem]"
+            >
+              {href ? (
+                <Link href={href} tabIndex={-1} aria-hidden className="row-span-2 rounded-lg hover:opacity-80 @lg:row-span-1">
+                  <Thumb src={li.image?.url} alt={li.image?.altText || li.title} />
+                </Link>
+              ) : (
+                <div className="row-span-2 @lg:row-span-1">
+                  <Thumb src={li.image?.url} alt={li.image?.altText || li.title} />
+                </div>
+              )}
+              <div className="min-w-0 break-words">
+                {href ? (
+                  <Link href={href} className="font-medium text-accent hover:underline" title={t.viewProduct}>
+                    {li.title}
+                  </Link>
+                ) : (
+                  <p className="font-medium text-ink">{li.title}</p>
+                )}
                 {li.variantTitle ? (
                   <p className="mt-0.5">
                     <Badge>{li.variantTitle}</Badge>
@@ -39,7 +64,7 @@ export function ItemsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
                 ) : null}
                 {li.sku ? <p className="mt-0.5 text-xs text-subdued">{fmt(t.sku, { sku: li.sku })}</p> : null}
               </div>
-              <div className="text-right whitespace-nowrap text-subdued tnum">
+              <div className="col-start-2 row-start-2 text-xs text-subdued tnum @lg:col-start-3 @lg:row-start-1 @lg:text-right @lg:text-[13px] @lg:leading-5 @lg:whitespace-nowrap">
                 {discounted ? <s className="mr-1 text-faint">{money(li.originalUnitPrice, lang)}</s> : null}
                 {money(li.discountedUnitPrice, lang)} ×{" "}
                 {removed ? (
@@ -50,7 +75,7 @@ export function ItemsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
                   li.quantity
                 )}
               </div>
-              <div className="w-24 text-right whitespace-nowrap text-ink tnum">{money(li.total, lang)}</div>
+              <div className="col-start-3 row-start-1 text-right whitespace-nowrap text-ink tnum @lg:col-start-4">{money(li.total, lang)}</div>
             </li>
           );
         })}
@@ -206,49 +231,70 @@ function methodLabel(tx: OrderTransaction): string {
 /** amountSet is always positive and the kind gives the direction: one sign for the shop AND presentment amount. */
 const txSign = (tx: OrderTransaction) => (tx.kind === "REFUND" ? "negative" : undefined);
 
+/**
+ * The two columns that matter (amount, status) come right after the type, so they're on screen in a phone-wide
+ * card: the date sits under the type and the gateway under the payment method. The Method column needs a 32rem
+ * card (the order page's main column on desktop); in a narrower one it is not rendered half off the edge but
+ * folded into the type cell as a third line ("Visa •••• 4242 · Shopify Payments", wrapping), and Status, then
+ * the last visible column, takes the row's right edge padding.
+ */
 export function TransactionsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
   const { t, lang, tz } = ctx;
   return (
     <Card title={t.transactionsCard} padded={false}>
       {order.transactions.length ? (
-        <div className="pt-3">
+        <div className="@container pt-3">
           <Table>
             <thead>
               <tr>
                 <Th>{t.txKind}</Th>
-                <Th>{t.txGateway}</Th>
-                <Th>{t.txMethod}</Th>
-                <Th>{t.txStatus}</Th>
                 <Th align="right">{t.txAmount}</Th>
-                <Th>{t.txDate}</Th>
+                <Th className="@max-lg:pr-4">{t.txStatus}</Th>
+                <Th className="hidden @lg:table-cell">{t.txMethod}</Th>
               </tr>
             </thead>
             <tbody>
-              {order.transactions.map((tx) => (
-                <tr key={tx.id} className="[&:last-child>td]:border-b-0">
-                  <Td>
-                    <span className="inline-flex items-center gap-1.5">
-                      {enumLabel(t, "txk", tx.kind)}
-                      {tx.test ? <Badge tone="info">{t.test}</Badge> : null}
-                    </span>
-                  </Td>
-                  <Td>{gatewayLabel(tx.gateway, tx.formattedGateway) ?? "—"}</Td>
-                  <Td className="text-subdued">{methodLabel(tx) || "—"}</Td>
-                  <Td>
-                    <span className="inline-flex items-center gap-1.5">
-                      <TransactionStatusBadge status={tx.status} t={t} />
-                      {tx.errorCode ? <span className="text-xs text-subdued">{tx.errorCode.toLowerCase().replace(/_/g, " ")}</span> : null}
-                    </span>
-                  </Td>
-                  <Td align="right">
-                    {money(tx.amount, lang, txSign(tx))}
-                    {tx.presentmentAmount.currencyCode !== tx.amount.currencyCode ? (
-                      <span className="block text-xs text-subdued">{money(tx.presentmentAmount, lang, txSign(tx))}</span>
-                    ) : null}
-                  </Td>
-                  <Td className="text-subdued">{formatDateTime(tx.processedAt ?? tx.createdAt, tz, lang)}</Td>
-                </tr>
-              ))}
+              {order.transactions.map((tx) => {
+                const at = tx.processedAt ?? tx.createdAt;
+                const method = methodLabel(tx);
+                const gateway = gatewayLabel(tx.gateway, tx.formattedGateway);
+                const methodLine = [method, gateway].filter(Boolean).join(" · ");
+                return (
+                  <tr key={tx.id} className="[&:last-child>td]:border-b-0">
+                    <Td>
+                      <span className="inline-flex items-center gap-1.5">
+                        {enumLabel(t, "txk", tx.kind)}
+                        {tx.test ? <Badge tone="info">{t.test}</Badge> : null}
+                      </span>
+                      <time dateTime={at} className="block text-xs text-subdued">
+                        {formatDateTime(at, tz, lang)}
+                      </time>
+                      {/* the Method column's content while it is hidden: the method, else the gateway (one short line, full text on hover) */}
+                      {methodLine ? (
+                        <span className="block max-w-44 truncate text-xs text-subdued @lg:hidden" title={methodLine}>
+                          {method || gateway}
+                        </span>
+                      ) : null}
+                    </Td>
+                    <Td align="right">
+                      {money(tx.amount, lang, txSign(tx))}
+                      {tx.presentmentAmount.currencyCode !== tx.amount.currencyCode ? (
+                        <span className="block text-xs text-subdued">{money(tx.presentmentAmount, lang, txSign(tx))}</span>
+                      ) : null}
+                    </Td>
+                    <Td className="@max-lg:pr-4">
+                      <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <TransactionStatusBadge status={tx.status} t={t} />
+                        {tx.errorCode ? <span className="text-xs text-subdued">{tx.errorCode.toLowerCase().replace(/_/g, " ")}</span> : null}
+                      </span>
+                    </Td>
+                    <Td wrap className="hidden @lg:table-cell">
+                      <span className="block">{method || gateway || "—"}</span>
+                      {method && gateway ? <span className="block text-xs text-subdued">{gateway}</span> : null}
+                    </Td>
+                  </tr>
+                );
+              })}
             </tbody>
           </Table>
         </div>
@@ -412,7 +458,8 @@ export function RiskCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
           <ul className="flex flex-col gap-1.5">
             {assessments.map((a, i) => (
               <li key={i} className="flex items-center justify-between gap-2">
-                <span className="text-subdued">{a.provider ?? "—"}</span>
+                {/* no provider = Shopify's own fraud analysis */}
+                <span className="text-subdued">{a.provider ?? "Shopify"}</span>
                 <RiskBadge level={a.riskLevel} t={t} />
               </li>
             ))}

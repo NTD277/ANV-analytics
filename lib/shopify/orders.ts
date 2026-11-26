@@ -544,7 +544,7 @@ export async function countOrders(storeId: string, query: string): Promise<DataR
 /* ------------------------------------------------------------------ detail */
 
 const ORDER_DETAIL_QUERY = /* GraphQL */ `
-  query OrderDetail($id: ID!, $withCustomer: Boolean!) {
+  query OrderDetail($id: ID!, $withCustomer: Boolean!, $withProduct: Boolean!) {
     order(id: $id) {
       id
       legacyResourceId
@@ -604,6 +604,7 @@ const ORDER_DETAIL_QUERY = /* GraphQL */ `
           quantity
           currentQuantity
           image { url(transform: { maxWidth: 80, maxHeight: 80 }) altText }
+          product @include(if: $withProduct) { legacyResourceId }
           originalUnitPriceSet { shopMoney { amount currencyCode } }
           discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount currencyCode } }
           discountedTotalSet { shopMoney { amount currencyCode } }
@@ -666,6 +667,8 @@ export type OrderLineItem = {
   quantity: number;
   currentQuantity: number;
   image: { url: string; altText: string | null } | null;
+  /** The product's numeric id (its detail page), null when it was deleted or read_products isn't granted. */
+  productId: string | null;
   originalUnitPrice: Money;
   discountedUnitPrice: Money;
   total: Money;
@@ -817,7 +820,8 @@ type RawDetail = {
         totalOutstandingSet: Bag;
         lineItems: {
           pageInfo: { hasNextPage: boolean };
-          nodes: (Omit<OrderLineItem, "originalUnitPrice" | "discountedUnitPrice" | "total"> & {
+          nodes: (Omit<OrderLineItem, "originalUnitPrice" | "discountedUnitPrice" | "total" | "productId"> & {
+            product?: { legacyResourceId: string } | null;
             originalUnitPriceSet: { shopMoney: Money };
             discountedUnitPriceAfterAllDiscountsSet: { shopMoney: Money };
             discountedTotalSet: { shopMoney: Money };
@@ -838,23 +842,23 @@ export const ORDER_NOT_FOUND = "not_found";
  * One order by numeric id. A missing order is `{ ok: false, error: { code: "not_found" } }` —
  * the page turns that into notFound().
  */
-export async function getOrder(storeId: string, id: string, withCustomer: boolean): Promise<DataResult<OrderDetail>> {
+export async function getOrder(storeId: string, id: string, withCustomer: boolean, withProduct = false): Promise<DataResult<OrderDetail>> {
   "use cache";
   cacheTag(`store:${storeId}`, `orders:${storeId}`, `order:${storeId}:${id}`);
   let result: DataResult<OrderDetail>;
   try {
-    result = await loadOrder(storeId, id, withCustomer);
+    result = await loadOrder(storeId, id, withCustomer, withProduct);
   } catch (e) {
     result = { ok: false, error: toDataError(e) };
   }
   return settle(result, "shopifyLive");
 }
 
-async function loadOrder(storeId: string, id: string, withCustomer: boolean): Promise<DataResult<OrderDetail>> {
+async function loadOrder(storeId: string, id: string, withCustomer: boolean, withProduct: boolean): Promise<DataResult<OrderDetail>> {
   const missing = { ok: false, error: { code: ORDER_NOT_FOUND, message: `Order ${id} was not found.` } } as const;
   if (!/^\d{1,20}$/.test(id)) return missing;
 
-  const { data, errors } = await adminGraphql<RawDetail>(storeId, ORDER_DETAIL_QUERY, { id: orderGid(id), withCustomer });
+  const { data, errors } = await adminGraphql<RawDetail>(storeId, ORDER_DETAIL_QUERY, { id: orderGid(id), withCustomer, withProduct });
   const o = data.order;
   if (!o) return missing;
 
@@ -921,6 +925,7 @@ function toOrderDetail(o: NonNullable<RawDetail["order"]>, errors: GraphqlError[
       quantity: li.quantity,
       currentQuantity: li.currentQuantity,
       image: li.image ? { url: li.image.url, altText: li.image.altText } : null,
+      productId: li.product?.legacyResourceId ? String(li.product.legacyResourceId) : null,
       originalUnitPrice: li.originalUnitPriceSet.shopMoney,
       discountedUnitPrice: li.discountedUnitPriceAfterAllDiscountsSet.shopMoney,
       total: li.discountedTotalSet.shopMoney,

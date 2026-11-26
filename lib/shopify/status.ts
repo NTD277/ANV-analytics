@@ -14,6 +14,7 @@ export type StoreFeatures = {
   reports: boolean; // read_reports → ShopifyQL analytics
   payments: boolean; // Shopify Payments scopes granted AND account activated
   paymentsScopes: boolean; // read_shopify_payments_payouts + accounts granted
+  products?: boolean; // read_products → order line items link to the product page (absent in statuses cached before 2026-11-26)
 };
 
 export type ShopInfo = {
@@ -125,6 +126,7 @@ async function probe(storeId: string): Promise<StoreStatus> {
         reports: hasScope(scopes, "read_reports"),
         payments: paymentsScopes && paymentsActivated,
         paymentsScopes,
+        products: hasScope(scopes, "read_products"),
       },
       missingScopes: RECOMMENDED_SCOPES.filter((s) => !hasScope(scopes, s)),
       paymentsActivated,

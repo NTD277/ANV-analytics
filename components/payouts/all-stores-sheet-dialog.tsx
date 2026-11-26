@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState } from "react";
 import { useUrlState } from "@/components/client/url-state";
-import { Banner, Button } from "@/components/ui/primitives";
+import { Banner, Button, iconOnlyBelowSm, labelBelowSm } from "@/components/ui/primitives";
 import { groupByAdmin, hasAdminEmails } from "@/lib/admin-groups";
 import { fmt } from "@/lib/i18n/config";
 import { DialogError, ExportModal, IconUpload, Spinner } from "./export-dialog";
@@ -102,7 +102,7 @@ export function AllStoresSheetDialog({
   /** Route Handler path, e.g. "/en/export-sheets". */
   endpoint: string;
   /** What is exported: Order transactions (default), Orders or the PayPal account — each has its own spreadsheet. */
-  dataset?: "transactions" | "orders" | "paypal";
+  dataset?: "transactions" | "orders" | "paypal" | "paypalAccount";
   /** "YYYY-MM": the page's Month filter, else this month. */
   defaultMonth: string;
   /** Newest first. */
@@ -317,10 +317,7 @@ export function AllStoresSheetDialog({
 
   return (
     <>
-      <Button onClick={openDialog} disabled={isPending && !running}>
-        <IconStores />
-        {t.allButton}
-      </Button>
+      <AllStoresButton label={t.allButton} onClick={openDialog} disabled={isPending && !running} />
       <ExportModal
         dialogRef={dialog}
         title={t.allTitle}
@@ -446,6 +443,19 @@ export function AllStoresSheetDialog({
         {failure ? <Banner tone="critical" title={failure} /> : null}
       </ExportModal>
     </>
+  );
+}
+
+/**
+ * The "Export all stores" trigger: icon-only on phones (the label stays for screen readers and as the tooltip),
+ * so a page header's actions fit one row. Render it `disabled` as the Suspense fallback while the dialog's data loads.
+ */
+export function AllStoresButton({ label, onClick, disabled }: { label: string; onClick?: () => void; disabled?: boolean }) {
+  return (
+    <Button onClick={onClick} disabled={disabled} title={label} className={iconOnlyBelowSm}>
+      <IconStores />
+      <span className={labelBelowSm}>{label}</span>
+    </Button>
   );
 }
 

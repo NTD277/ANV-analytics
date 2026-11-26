@@ -199,19 +199,23 @@ async function PayoutsTable({
         <thead>
           <tr>
             <Th>{t.payoutDate}</Th>
-            <Th>{t.status}</Th>
+            {/* phones: the status moves under the date so the amount column keeps its room */}
+            <Th className="max-sm:hidden">{t.status}</Th>
             <Th align="right">{t.amount}</Th>
           </tr>
         </thead>
         <tbody>
           {rows.map((p) => (
             <tr key={p.id} className={rowClass}>
-              <Td>
+              <Td className="max-sm:py-2">
                 <Link href={`${path}/${p.id}`} className={cx(stretchedLink, "font-medium text-ink outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent")}>
                   {formatDate(p.issuedAt, ctx.timeZone, ctx.lang)}
                 </Link>
+                <span className="mt-0.5 block sm:hidden">
+                  <PayoutStatusBadge status={p.status} lang={ctx.lang} withdrawal={p.transactionType === "WITHDRAWAL"} />
+                </span>
               </Td>
-              <Td>
+              <Td className="max-sm:hidden">
                 <PayoutStatusBadge status={p.status} lang={ctx.lang} withdrawal={p.transactionType === "WITHDRAWAL"} />
               </Td>
               <Td align="right">

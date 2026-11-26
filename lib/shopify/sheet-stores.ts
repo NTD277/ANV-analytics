@@ -1,16 +1,19 @@
 import "server-only";
 import { addDays, todayInZone } from "@/lib/date-range";
-import { sheetSetupFor, sheetsClient, spreadsheetUrl, type ServiceAccount } from "@/lib/google/sheets";
+import { paypalAccountSheetSetup, sheetSetupFor, sheetsClient, spreadsheetUrl, type ServiceAccount } from "@/lib/google/sheets";
 import { isDemoStore } from "@/lib/shopify/demo";
 import { getStoreStatus } from "@/lib/shopify/status";
-import { listStores } from "@/lib/stores/repository";
+import { listPaypalAccounts } from "@/lib/paypal/account";
+import { isPaypalShared, listStores } from "@/lib/stores/repository";
 import { DATASETS, ORDER_HISTORY_DAYS, type SheetDataset } from "./sheet-datasets";
-import { monthKey, monthSpan, resolveMonthTab, type Month } from "./transactions-monthly";
+import { monthKey, monthSpan, resolveFixedTab, resolveMonthTab, type Month } from "./transactions-monthly";
 
 /**
  * "Export all stores": every connected store with where its month goes ("<store> MM/YY") and whether it can be
  * exported — for Order transactions or for Orders (each has its own spreadsheet). Shared by the dialog's store
  * list (GET) and the export itself (POST), both in app/[lang]/(app)/export-sheets/route.ts.
+ * PayPal accounts ("paypalAccount"): one target per PayPal account (lib/paypal/account.ts listPaypalAccounts, ids are
+ * account ids), named after the account, with the stores using it in place of the domain, and its one tab.
  */
 
 export type StoreReason =
@@ -50,8 +53,37 @@ export type StoreTarget = StoreTargetInfo & {
 };
 
 export async function loadStoreTargets(month: Month, now: Date, dataset: SheetDataset = "transactions"): Promise<StoreTarget[]> {
+  const accounts = dataset === "paypalAccount";
+  const targets = accounts ? await accountTargets(month, now) : await storeTargets(month, now, dataset);
+
+  // One tab lookup per spreadsheet (stores usually share one).
+  const bySheet = new Map<string, StoreTarget[]>();
+  for (const t of targets) if (t.run) bySheet.set(t.run.spreadsheetId, [...(bySheet.get(t.run.spreadsheetId) ?? []), t]);
+  await Promise.all(
+    [...bySheet].map(async ([spreadsheetId, group]) => {
+      try {
+        const book = await sheetsClient(group[0].run!.account, spreadsheetId).getSpreadsheet();
+        for (const t of group) {
+          // a PayPal account has one tab for every month
+          const resolved = accounts ? resolveFixedTab(book.tabs, t.run!.base) : resolveMonthTab(book.tabs, t.run!.base, month);
+          const existing = book.tabs.find((x) => x.title === resolved.title);
+          t.tab = resolved.title;
+          t.tabExists = resolved.exists;
+          t.url = spreadsheetUrl(spreadsheetId, existing?.sheetId);
+        }
+      } catch (e) {
+        const err = e as { code?: string; message?: string };
+        for (const t of group)
+          Object.assign(t, { eligible: false, reason: "sheet_error", detail: `${err?.code ?? "error"}: ${err?.message ?? String(e)}`, warning: null, run: null });
+      }
+    }),
+  );
+  return targets.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function storeTargets(month: Month, now: Date, dataset: Exclude<SheetDataset, "paypalAccount">): Promise<StoreTarget[]> {
   const stores = (await listStores()).filter((s) => !isDemoStore(s));
-  const targets: StoreTarget[] = await Promise.all(
+  return Promise.all(
     stores.map(async (store): Promise<StoreTarget> => {
       const base: StoreTarget = {
         id: store.id,
@@ -79,7 +111,7 @@ export async function loadStoreTargets(month: Month, now: Date, dataset: SheetDa
       if (monthKey(month) > today.slice(0, 7)) return { ...named, reason: "future_month", detail: today };
       // Without read_all_orders Shopify hides orders older than 60 days: that month's tab would miss some — orders,
       // and the PayPal transactions of a shared PayPal account (they are picked out through the store's orders).
-      const byOrders = dataset === "orders" || (dataset === "paypal" && Boolean(store.paypalAccount));
+      const byOrders = dataset === "orders" || (dataset === "paypal" && isPaypalShared(store));
       const partial = byOrders && !status.features.allOrders && monthSpan(month, today).from < addDays(today, -(ORDER_HISTORY_DAYS - 1));
       return {
         ...named,
@@ -89,29 +121,35 @@ export async function loadStoreTargets(month: Month, now: Date, dataset: SheetDa
       };
     }),
   );
+}
 
-  // One tab lookup per spreadsheet (stores usually share one).
-  const bySheet = new Map<string, StoreTarget[]>();
-  for (const t of targets) if (t.run) bySheet.set(t.run.spreadsheetId, [...(bySheet.get(t.run.spreadsheetId) ?? []), t]);
-  await Promise.all(
-    [...bySheet].map(async ([spreadsheetId, group]) => {
-      try {
-        const book = await sheetsClient(group[0].run!.account, spreadsheetId).getSpreadsheet();
-        for (const t of group) {
-          const resolved = resolveMonthTab(book.tabs, t.run!.base, month);
-          const existing = book.tabs.find((x) => x.title === resolved.title);
-          t.tab = resolved.title;
-          t.tabExists = resolved.exists;
-          t.url = spreadsheetUrl(spreadsheetId, existing?.sheetId);
-        }
-      } catch (e) {
-        const err = e as { code?: string; message?: string };
-        for (const t of group)
-          Object.assign(t, { eligible: false, reason: "sheet_error", detail: `${err?.code ?? "error"}: ${err?.message ?? String(e)}`, warning: null, run: null });
-      }
-    }),
-  );
-  return targets.sort((a, b) => a.name.localeCompare(b.name));
+/**
+ * One target per PayPal account (configured on its own or from the stores): named after the account, the stores
+ * using it in place of a domain, dates in UTC. No Shopify status is needed — PayPal is read with the account's keys.
+ */
+async function accountTargets(month: Month, now: Date): Promise<StoreTarget[]> {
+  return (await listPaypalAccounts()).map((a): StoreTarget => {
+    const base: StoreTarget = {
+      id: a.id,
+      name: a.name,
+      domain: a.stores.map((s) => s.name).join(", "),
+      // accounts aren't grouped by the stores' Shopify login
+      loginEmail: null,
+      eligible: false,
+      reason: null,
+      detail: null,
+      warning: null,
+      tab: null,
+      tabExists: false,
+      url: null,
+      run: null,
+    };
+    const setup = paypalAccountSheetSetup(a);
+    if (!setup.ok) return { ...base, reason: "not_configured", detail: setup.problems.join(", ") };
+    const today = todayInZone(a.timeZone, now);
+    if (monthKey(month) > today.slice(0, 7)) return { ...base, reason: "future_month", detail: today };
+    return { ...base, eligible: true, run: { account: setup.account, spreadsheetId: setup.spreadsheetId, base: setup.tab, timeZone: a.timeZone, today } };
+  });
 }
 
 export function publicTarget({ run, ...info }: StoreTarget): StoreTargetInfo {

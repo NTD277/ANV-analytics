@@ -99,24 +99,30 @@ export type SheetSetup =
 export type SheetSetupProblem = "account_missing" | "account_invalid" | "sheet_missing" | "sheet_invalid";
 
 /**
- * What a spreadsheet receives: Order transactions (GOOGLE_SHEET_ID), Orders (GOOGLE_ORDERS_SHEET_ID) or the PayPal
- * account activity (GOOGLE_PAYPAL_SHEET_ID).
+ * What a spreadsheet receives: Order transactions (GOOGLE_SHEET_ID), Orders (GOOGLE_ORDERS_SHEET_ID), a store's PayPal
+ * activity or a whole PayPal account's (both GOOGLE_PAYPAL_SHEET_ID).
  */
-export type SheetDataset = "transactions" | "orders" | "paypal";
+export type SheetDataset = "transactions" | "orders" | "paypal" | "paypalAccount";
 
 /** Environment variable naming the spreadsheet of a dataset (for setup hints). */
 export const SHEET_ID_ENV: Record<SheetDataset, string> = {
   transactions: "GOOGLE_SHEET_ID",
   orders: "GOOGLE_ORDERS_SHEET_ID",
   paypal: "GOOGLE_PAYPAL_SHEET_ID",
+  paypalAccount: "GOOGLE_PAYPAL_SHEET_ID",
 };
 
 /**
  * Where a store's transactions (or orders) go, or what's missing. `fallbackName` = shop name (used when the
  * store has no label). Month tabs are "<base> MM/YY"; should the orders spreadsheet be the transactions one, orders
  * use "<base> Orders" so the two never share a tab. PayPal tabs are always "<base> PayPal" ("<base> PayPal MM/YY").
+ * A whole PayPal account isn't a store's: see paypalAccountSheetSetup.
  */
-export function sheetSetupFor(store: StoreConfig, fallbackName: string, dataset: SheetDataset = "transactions"): SheetSetup {
+export function sheetSetupFor(
+  store: StoreConfig,
+  fallbackName: string,
+  dataset: Exclude<SheetDataset, "paypalAccount"> = "transactions",
+): SheetSetup {
   const base = (store.sheet?.tab || store.label || fallbackName || store.id).trim().slice(0, 100);
   const account = readServiceAccount();
   const txnSheet = spreadsheetIdFrom(store.sheet?.spreadsheet || process.env.GOOGLE_SHEET_ID);
@@ -133,6 +139,24 @@ export function sheetSetupFor(store: StoreConfig, fallbackName: string, dataset:
       : dataset === "orders" && spreadsheetId && spreadsheetId === txnSheet
         ? `${base} Orders`.slice(0, 100)
         : base;
+  return setupOf(account, sheetInput, spreadsheetId, tab);
+}
+
+/**
+ * Where a whole PayPal account goes: its one tab, named after it (its email), in its own spreadsheet
+ * (PAYPAL_ACCOUNT_<KEY>_SHEET_ID / the lead store's PAYPAL_SHEET_ID) or GOOGLE_PAYPAL_SHEET_ID.
+ */
+export function paypalAccountSheetSetup(target: { name: string; spreadsheet?: string }): SheetSetup {
+  const sheetInput = target.spreadsheet || process.env.GOOGLE_PAYPAL_SHEET_ID;
+  return setupOf(readServiceAccount(), sheetInput, spreadsheetIdFrom(sheetInput), target.name.trim().slice(0, 100));
+}
+
+function setupOf(
+  account: ReturnType<typeof readServiceAccount>,
+  sheetInput: string | undefined,
+  spreadsheetId: string | null,
+  tab: string,
+): SheetSetup {
   const problems: SheetSetupProblem[] = [];
   if (!account.ok) problems.push(account.reason === "missing" ? "account_missing" : "account_invalid");
   if (!spreadsheetId) problems.push(sheetInput?.trim() ? "sheet_invalid" : "sheet_missing");
@@ -224,6 +248,11 @@ export type SheetsApi = {
   writeValues(data: { range: string; values: CellValue[][] }[]): Promise<void>;
   /** Bold + frozen first row. */
   styleHeader(sheetId: number): Promise<void>;
+  /**
+   * Sorts rows [start, end) (0-based) of the tab by one column, ascending, moving whole rows (columns [0, cols)) —
+   * the user's own cells and formulas go with their row, as with Data → Sort range.
+   */
+  sortRows(sheetId: number, rows: { start: number; end: number }, cols: number, byColumn: number): Promise<void>;
 };
 
 type GoogleErrorBody = { error?: { code?: number; message?: string; status?: string; details?: { reason?: string }[] } };
@@ -335,6 +364,18 @@ export function sheetsClient(account: ServiceAccount, spreadsheetId: string, tra
       await call("POST", "/values:batchUpdate", {
         valueInputOption: "RAW",
         data: data.map((d) => ({ range: d.range, majorDimension: "ROWS", values: d.values })),
+      });
+    },
+    async sortRows(sheetId, rows, cols, byColumn) {
+      await call("POST", ":batchUpdate", {
+        requests: [
+          {
+            sortRange: {
+              range: { sheetId, startRowIndex: rows.start, endRowIndex: rows.end, startColumnIndex: 0, endColumnIndex: cols },
+              sortSpecs: [{ dimensionIndex: byColumn, sortOrder: "ASCENDING" }],
+            },
+          },
+        ],
       });
     },
     async styleHeader(sheetId) {

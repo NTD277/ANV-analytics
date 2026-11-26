@@ -34,6 +34,8 @@ import {
 } from "@/lib/shopify/transactions";
 import { loadStoreContext, type StoreContext } from "@/lib/store-context";
 import { getStore } from "@/lib/stores/repository";
+import { AllStoresButton } from "@/components/payouts/all-stores-sheet-dialog";
+import { SheetButton } from "@/components/payouts/sheet-export-dialog";
 
 /**
  * Payouts → Order transactions (Shopify Payments balance transactions), laid out like Shopify admin.
@@ -136,8 +138,8 @@ async function TransactionsView({
           <Suspense
             fallback={
               <>
-                <Button disabled>{t.allButton}</Button>
-                <Button disabled>{t.sheetButton}</Button>
+                <AllStoresButton label={t.allButton} disabled />
+                <SheetButton label={t.sheetButton} disabled />
                 <Button variant="primary" disabled>
                   {t.exportButton}
                 </Button>

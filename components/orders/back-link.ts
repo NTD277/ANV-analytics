@@ -37,3 +37,21 @@ export function backToListHref(base: string, back: string | string[] | undefined
   const qs = raw && raw.length <= MAX ? clean(new URLSearchParams(raw)) : "";
   return `${base}/orders${qs ? `?${qs}` : ""}`;
 }
+
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
+
+/** Product page link from an order's line item: remembers the order (and the order's own `back`) for the back arrow. */
+export function productHref(base: string, productId: string, orderId: string, back: string | string[] | undefined): string {
+  const qs = new URLSearchParams({ order: orderId });
+  const b = first(back);
+  if (b && b.length <= MAX) qs.set("back", b);
+  return `${base}/products/${productId}?${qs}`;
+}
+
+/** Product page `?order=&back=` → that order's page (keeping its list state), else the orders list. */
+export function backFromProductHref(base: string, order: string | string[] | undefined, back: string | string[] | undefined): string {
+  const o = first(order);
+  if (!/^\d{1,20}$/.test(o)) return `${base}/orders`;
+  const b = first(back);
+  return orderHref(base, o, b && b.length <= MAX ? clean(new URLSearchParams(b)) : "");
+}

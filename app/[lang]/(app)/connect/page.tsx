@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { Badge, Banner, Card, Page, Skeleton } from "@/components/ui/primitives";
+import { Badge, Banner, Card, cx, Page, Skeleton, stretchedLink } from "@/components/ui/primitives";
 import { fmt, isLocale, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
-import { connectMessages } from "@/lib/i18n/messages/stores";
+import { connectMessages, storesMessages } from "@/lib/i18n/messages/stores";
 import { isDemoStore } from "@/lib/shopify/demo";
 import { loadAppContext } from "@/lib/store-context";
 import { canWriteStores, listStores, normalizeShopDomain, toPublicStore, type PublicStore } from "@/lib/stores/repository";
@@ -44,18 +44,23 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
 
   return (
     <Page title={t.title} subtitle={t.subtitle} backHref={`/${lang}`}>
-      {canWrite ? (
-        <p className="-mt-2 text-xs text-subdued">{t.writableBody}</p>
-      ) : (
+      {/* on a writable server, the "stores can be saved here" note sits in the form's footer, next to the secrets note */}
+      {canWrite ? null : (
         <Banner tone="info" title={t.readonlyTitle}>
           {t.readonlyBody}
         </Banner>
       )}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px] lg:items-start">
-        <div className="lg:col-start-2 lg:row-start-1">
-          <SetupGuide lang={lang} open={stores.length === 0} />
+      {/* form + guide side by side from xl (below that, beside the 240px sidebar, the form would be too narrow);
+          the guide sticks under the 56px top bar so it stays beside a long test result */}
+      <div className={formGridClass}>
+        <div className="xl:sticky xl:top-[72px] xl:col-start-2 xl:row-start-1">
+          <SetupGuide
+            lang={lang}
+            open={stores.length === 0}
+            className="xl:max-h-[calc(100dvh-88px)] xl:overflow-y-auto"
+          />
         </div>
-        <div className="flex min-w-0 flex-col gap-4 lg:col-start-1 lg:row-start-1">
+        <div className="min-w-0 xl:col-start-1 xl:row-start-1">
           <ConnectForm
             key={domainParam}
             lang={lang}
@@ -66,60 +71,103 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
             canWrite={canWrite}
             t={t}
           />
-          <ConfiguredStores lang={lang} stores={stores} canWrite={canWrite} />
         </div>
       </div>
+      {/* full width below the form + guide pair, so the guide column is never a long empty strip beside it */}
+      <ConfiguredStores lang={lang} stores={stores} canWrite={canWrite} />
     </Page>
   );
 }
 
+const formGridClass = "grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px] xl:items-start";
+
+/** Columns of a store row from xl: name + badges | domain, client ID | login, PayPal emails | actions. */
+const storeColumns = "xl:grid xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto] xl:gap-x-4";
+
 function ConfiguredStores({ lang, stores, canWrite }: { lang: Locale; stores: PublicStore[]; canWrite: boolean }) {
   const t = connectMessages[lang];
+  const sourceTone = (s: PublicStore["source"]) => (s === "env" ? "neutral" : "info");
+  const sourceLabel = (s: PublicStore["source"]) => (s === "env" ? t.sourceEnv : t.sourceFile);
+  // Every store from the same source (the usual case): say it once in the header instead of on each row
+  const shared = new Set(stores.map((s) => s.source)).size === 1 ? stores[0].source : null;
+  // "Client ID …{tail}": only the tail is set in monospace
+  const [idBefore, idAfter = ""] = t.clientIdTail.split("{tail}");
   return (
-    <Card title={t.configuredTitle} padded={false}>
+    <Card
+      title={t.configuredTitle}
+      action={shared ? <Badge tone={sourceTone(shared)}>{sourceLabel(shared)}</Badge> : null}
+      padded={false}
+    >
       {stores.length === 0 ? (
         <p className="px-4 py-4 text-subdued">{t.configuredEmpty}</p>
       ) : (
-        <ul className="mt-2 divide-y divide-line border-t border-line">
-          {stores.map((s) => (
-            <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate font-medium text-ink">{s.label ?? s.domain}</span>
-                  {isDemoStore(s) ? <Badge tone="info">{common[lang].demo}</Badge> : null}
-                  <Badge tone={s.source === "env" ? "neutral" : "info"}>{s.source === "env" ? t.sourceEnv : t.sourceFile}</Badge>
-                  {s.hasPayPal ? <Badge tone="neutral">{s.paypalSandbox ? t.paypalSandboxBadge : t.paypalConfigured}</Badge> : null}
+        // from xl each row is a subgrid of the list's grid, so the columns line up from row to row
+        <ul className={`mt-2 divide-y divide-line border-t border-line ${storeColumns}`}>
+          {stores.map((s) => {
+            const name = s.label ?? s.domain;
+            return (
+              <li
+                key={s.id}
+                className="relative flex items-center gap-3 px-4 py-2.5 hover:bg-surface-hover xl:col-span-full xl:grid xl:grid-cols-subgrid xl:gap-x-4"
+              >
+                <div className="min-w-0 flex-1 xl:contents">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="truncate font-medium text-ink">{name}</span>
+                    {isDemoStore(s) ? <Badge tone="info">{common[lang].demo}</Badge> : null}
+                    {shared ? null : <Badge tone={sourceTone(s.source)}>{sourceLabel(s.source)}</Badge>}
+                    {s.hasPayPal ? <Badge tone="neutral">{s.paypalSandbox ? t.paypalSandboxBadge : t.paypalConfigured}</Badge> : null}
+                  </div>
+                  {/* the domain (when the name is a label) and the client ID tail (which app's credentials the store
+                      uses): one line from sm to xl; on phones and in the xl column each on its own line, so the
+                      tail never cuts the domain short */}
+                  <div className="flex min-w-0 text-xs text-subdued max-sm:flex-col xl:flex-col">
+                    {s.label ? <span className="truncate">{s.domain}</span> : null}
+                    <span className="truncate sm:shrink-0">
+                      {s.label ? <span className="mx-1 max-sm:hidden xl:hidden">·</span> : null}
+                      {idBefore}
+                      <span className="font-mono">{s.clientIdTail}</span>
+                      {idAfter}
+                    </span>
+                  </div>
+                  {/* always rendered: it holds the third column from xl; each email truncates on its own line */}
+                  <div className="min-w-0 text-xs text-subdued">
+                    {s.loginEmail ? (
+                      <p className="truncate">
+                        {t.loginShort}: {s.loginEmail}
+                      </p>
+                    ) : null}
+                    {s.paypalEmail ? (
+                      <p className="truncate">
+                        {t.paypalEmailShort}: {s.paypalEmail}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
-                <p className="truncate text-xs text-subdued">
-                  {s.label ? `${s.domain} · ` : ""}
-                  <span className="font-mono">{fmt(t.clientIdTail, { tail: s.clientIdTail })}</span>
-                </p>
-                {s.loginEmail || s.paypalEmail ? (
-                  <p className="truncate text-xs text-subdued">
-                    {[s.loginEmail ? `${t.loginShort}: ${s.loginEmail}` : null, s.paypalEmail ? `${t.paypalEmailShort}: ${s.paypalEmail}` : null]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-1">
-                <Link
-                  href={`/${lang}/s/${s.id}/orders`}
-                  className="inline-flex h-7 items-center rounded-lg px-2 text-xs font-medium text-accent hover:bg-surface-hover"
-                >
-                  {t.open}
-                </Link>
-                {canWrite && s.source === "file" ? (
-                  <RemoveStoreButton
-                    storeId={s.id}
-                    label={t.remove}
-                    pendingLabel={t.removing}
-                    confirmText={fmt(t.removeConfirm, { domain: s.domain })}
-                  />
-                ) : null}
-              </div>
-            </li>
-          ))}
+                <div className="flex shrink-0 items-center justify-end gap-1 xl:col-start-4">
+                  {/* stretched over the whole row: the row is the link; Remove sits above it (z-[1]) */}
+                  <Link
+                    href={`/${lang}/s/${s.id}/orders`}
+                    aria-label={fmt(storesMessages[lang].openStore, { name })}
+                    className={cx(
+                      stretchedLink,
+                      "inline-flex h-7 items-center rounded-lg px-2 text-xs font-medium text-accent outline-none hover:underline max-sm:h-9",
+                      "focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent",
+                    )}
+                  >
+                    {t.open}
+                  </Link>
+                  {canWrite && s.source === "file" ? (
+                    <RemoveStoreButton
+                      storeId={s.id}
+                      label={t.remove}
+                      pendingLabel={t.removing}
+                      confirmText={fmt(t.removeConfirm, { domain: s.domain })}
+                    />
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </Card>
@@ -132,13 +180,13 @@ function ConnectSkeleton() {
       title={<span aria-hidden className="skeleton my-1.5 block h-4 w-40" />}
       subtitle={<Skeleton className="mt-1 h-2.5 w-72" />}
     >
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_400px] lg:items-start">
-        <div className="lg:col-start-2 lg:row-start-1">
+      <div className={formGridClass}>
+        <div className="xl:col-start-2 xl:row-start-1">
           <Card>
             <Skeleton className="h-3.5 w-28" />
           </Card>
         </div>
-        <div className="flex flex-col gap-4 lg:col-start-1 lg:row-start-1">
+        <div className="min-w-0 xl:col-start-1 xl:row-start-1">
           <Card>
             <Skeleton className="mb-5 h-3.5 w-36" />
             <div className="grid gap-4 sm:grid-cols-2">
@@ -152,6 +200,22 @@ function ConnectSkeleton() {
           </Card>
         </div>
       </div>
+      <Card padded={false}>
+        <div className="px-4 pt-4 pb-2">
+          <Skeleton className="h-3.5 w-32" />
+        </div>
+        <ul className="divide-y divide-line border-t border-line">
+          {Array.from({ length: 4 }, (_, i) => (
+            <li key={i} className="flex items-center gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <Skeleton className="h-3 w-32" />
+                <Skeleton className="mt-2 h-2.5 w-56 max-w-full" />
+              </div>
+              <Skeleton className="h-3 w-8" />
+            </li>
+          ))}
+        </ul>
+      </Card>
     </Page>
   );
 }

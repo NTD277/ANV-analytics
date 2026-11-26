@@ -70,3 +70,38 @@ export function paypalAllStoresLabels(lang: Locale): AllStoresLabels {
     errors: paypalSheetLabels(lang).errors,
   };
 }
+
+/* ------------------------------------------------------------------ the PayPal account page */
+
+export function paypalAccountExportLabels(lang: Locale): ExportLabels {
+  return { ...paypalExportLabels(lang), exportTitle: paypalMessages[lang].accountExportTitle };
+}
+
+export function paypalAccountSheetLabels(lang: Locale): SheetLabels {
+  const p = paypalMessages[lang];
+  return {
+    ...paypalSheetLabels(lang),
+    sheetTitle: p.accountSheetTitle,
+    sheetHowItWorks: p.accountSheetHowItWorks,
+    sheetAuto: p.accountSheetAuto,
+  };
+}
+
+export function paypalAccountAllLabels(lang: Locale): AllStoresLabels {
+  const p = paypalMessages[lang];
+  const base = paypalAllStoresLabels(lang);
+  return {
+    ...base,
+    allButton: p.accountAllButton,
+    allTitle: p.accountAllTitle,
+    allHint: p.accountAllHint,
+    allStores: p.accountAllStores,
+    allLoading: p.accountAllLoading,
+    allNoStores: p.accountAllNoStores,
+    allSummary: p.accountAllSummary,
+    allTooLarge: p.accountAllTooLarge,
+    allFailed: p.accountAllFailed,
+    allListFailed: p.accountAllListFailed,
+    errors: paypalAccountSheetLabels(lang).errors,
+  };
+}

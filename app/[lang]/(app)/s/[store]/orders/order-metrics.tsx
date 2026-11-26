@@ -2,7 +2,7 @@ import { Change } from "@/components/analytics/ui";
 import { Sparkline } from "@/components/charts/bars";
 import { errorMessage } from "@/components/store-gate";
 import { IconCalendar } from "@/components/ui/icons";
-import { Skeleton } from "@/components/ui/primitives";
+import { cx, Skeleton } from "@/components/ui/primitives";
 import { formatNumber } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
 import { analyticsMessages } from "@/lib/i18n/messages/analytics";
@@ -19,7 +19,17 @@ const LABEL_KEY = {
 
 const INVERT = Object.fromEntries(ORDER_METRICS.map((m) => [m.key, m.invert])) as Record<OrderMetricKey, boolean>;
 
-const strip = "relative overflow-x-auto rounded-[var(--radius-card)] bg-surface shadow-[var(--shadow-card)]";
+const strip = "@container relative overflow-x-auto rounded-[var(--radius-card)] bg-surface shadow-[var(--shadow-card)]";
+
+/*
+ * Range label + five metrics = six cells, sized by the strip's own width (the app sidebar narrows it from md up):
+ * 3 × 2 below 48rem, then one row of six. A sparkline needs a ~200px cell to leave room for the VI labels, so it
+ * shows in the 3 × 2 grid from 38rem and in the single row from 70rem (the 1440px desktop), not on phones.
+ * gap-px over bg-line draws the dividers.
+ */
+const grid = "grid grid-cols-3 gap-px bg-line @3xl:grid-cols-6 @min-[70rem]:grid-cols-[auto_repeat(5,minmax(0,1fr))]";
+const cell = "flex min-w-0 items-center bg-surface px-3 py-2.5 @min-[70rem]:px-4";
+const sparkWide = "hidden shrink-0 @min-[38rem]:block @3xl:hidden @min-[70rem]:block";
 
 /**
  * Shopify Orders-page metrics strip (one ShopifyQL call, own Suspense boundary).
@@ -59,16 +69,18 @@ export async function OrderMetricsBar({
   const prevTitle = analyticsMessages[lang].previousValue;
   return (
     <section aria-label={t.metricsLabel} className={strip}>
-      <div className="flex min-w-max divide-x divide-line">
-        <div className="flex items-center gap-1.5 px-4 py-3 text-xs font-medium whitespace-nowrap text-ink">
-          <IconCalendar size={14} className="text-subdued" />
-          {rangeLabel}
+      <div className={grid}>
+        <div className={cx(cell, "gap-1.5 text-xs font-medium text-ink @min-[70rem]:whitespace-nowrap")}>
+          <IconCalendar size={14} className="shrink-0 text-subdued" />
+          <span className="min-w-0">{rangeLabel}</span>
         </div>
         {res.data.metrics.map((m) => (
-          <div key={m.key} className="flex min-w-40 flex-1 items-center justify-between gap-3 px-4 py-2.5">
+          <div key={m.key} className={cx(cell, "justify-between gap-3")}>
             <div className="min-w-0">
-              <p className="text-xs whitespace-nowrap text-subdued">{t[LABEL_KEY[m.key]]}</p>
-              <p className="flex items-baseline gap-2">
+              <p className="truncate text-xs text-subdued" title={t[LABEL_KEY[m.key]]}>
+                {t[LABEL_KEY[m.key]]}
+              </p>
+              <p className="flex flex-wrap items-baseline gap-x-2">
                 <span className="text-[15px] leading-6 font-semibold text-ink tnum">{formatNumber(m.value, lang)}</span>
                 <Change
                   change={m.change}
@@ -80,7 +92,11 @@ export async function OrderMetricsBar({
                 />
               </p>
             </div>
-            {m.series.length > 1 ? <Sparkline values={m.series} comparison={m.previousSeries} width={64} height={28} /> : null}
+            {m.series.length > 1 ? (
+              <div className={sparkWide}>
+                <Sparkline values={m.series} comparison={m.previousSeries} width={64} height={28} />
+              </div>
+            ) : null}
           </div>
         ))}
       </div>
@@ -90,14 +106,20 @@ export async function OrderMetricsBar({
 
 export function OrderMetricsSkeleton() {
   return (
-    <div aria-hidden className="flex h-[60px] items-center gap-8 overflow-hidden rounded-[var(--radius-card)] bg-surface px-4 shadow-[var(--shadow-card)]">
-      <Skeleton className="h-3 w-16" />
-      {Array.from({ length: 5 }, (_, i) => (
-        <div key={i} className="flex flex-col gap-2">
-          <Skeleton className="h-2.5 w-20" />
-          <Skeleton className="h-3.5 w-10" />
+    <div aria-hidden className={strip}>
+      <div className={grid}>
+        <div className={cell}>
+          <Skeleton className="h-3 w-16" />
         </div>
-      ))}
+        {Array.from({ length: 5 }, (_, i) => (
+          <div key={i} className={cell}>
+            <div className="flex min-w-0 flex-col gap-2 py-1">
+              <Skeleton className="h-2.5 w-20 max-w-full" />
+              <Skeleton className="h-3.5 w-10" />
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -30,8 +30,10 @@ export type DateRangePickerProps = {
 export function DateRangePicker(props: DateRangePickerProps) {
   const { setParams } = useUrlState();
   const { labels, comparison } = props;
+  // A fragment, not a wrapper: both buttons are items of the caller's flex-wrap row (a filter bar or the Page
+  // actions), so a short neighbour ("Daily ▾", Refresh) shares a line with the date instead of always wrapping.
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <>
       <Popover
         width={320}
         trigger={({ open, toggle, id }) => (
@@ -60,46 +62,49 @@ export function DateRangePicker(props: DateRangePickerProps) {
       </Popover>
 
       {comparison ? (
-        <Popover
-          width={280}
-          trigger={({ open, toggle, id }) => (
-            <button
-              type="button"
-              onClick={toggle}
-              aria-expanded={open}
-              aria-controls={id}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-surface px-2.5 text-xs font-medium shadow-[var(--shadow-button)] hover:bg-surface-hover"
-            >
-              {comparison.label}
-              <IconChevronDown size={14} />
-            </button>
-          )}
-        >
-          {(close) => (
-            <div className="flex flex-col">
-              {labels.compareTo ? <p className="px-2 pt-1 pb-1.5 text-xs font-medium text-subdued">{labels.compareTo}</p> : null}
-              {comparison.options.map((o) => (
-                <button
-                  key={o.value}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={o.value === comparison.value}
-                  onClick={() => {
-                    setParams({ compare: o.value }, { resetPage: false });
-                    close();
-                  }}
-                  className={`rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-surface-hover ${
-                    o.value === comparison.value ? "bg-surface-selected font-semibold" : ""
-                  }`}
-                >
-                  {o.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </Popover>
+        // phones: the long "Compare to: …" button goes last, so the date and the short controls share the first line
+        <div className="max-sm:order-last">
+          <Popover
+            width={280}
+            trigger={({ open, toggle, id }) => (
+              <button
+                type="button"
+                onClick={toggle}
+                aria-expanded={open}
+                aria-controls={id}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-surface px-2.5 text-xs font-medium shadow-[var(--shadow-button)] hover:bg-surface-hover"
+              >
+                {comparison.label}
+                <IconChevronDown size={14} />
+              </button>
+            )}
+          >
+            {(close) => (
+              <div className="flex flex-col">
+                {labels.compareTo ? <p className="px-2 pt-1 pb-1.5 text-xs font-medium text-subdued">{labels.compareTo}</p> : null}
+                {comparison.options.map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={o.value === comparison.value}
+                    onClick={() => {
+                      setParams({ compare: o.value }, { resetPage: false });
+                      close();
+                    }}
+                    className={`rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-surface-hover ${
+                      o.value === comparison.value ? "bg-surface-selected font-semibold" : ""
+                    }`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </Popover>
+        </div>
       ) : null}
-    </div>
+    </>
   );
 }
 

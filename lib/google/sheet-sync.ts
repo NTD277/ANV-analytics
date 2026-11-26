@@ -37,9 +37,15 @@ export type SheetSchema = {
    * tab already holds (e.g. a looked-up name that a later lookup can no longer find).
    */
   keepWhenEmpty?: readonly string[];
+  /**
+   * A text column whose values sort chronologically ("2026-11-15 22:40:31 +0000", one offset): with
+   * SyncOptions.keepDateOrder the tab is re-sorted by it when new rows would otherwise sit above older ones.
+   */
+  dateColumn?: string;
 };
 
-export type SheetRow = { id: string; date: string; values: CellValue[] };
+/** `seq`: order among rows of the same instant (lower first) — e.g. PayPal's own order, which its balances follow. */
+export type SheetRow = { id: string; date: string; values: CellValue[]; seq?: number };
 
 export type SyncResult = {
   appended: number;
@@ -51,6 +57,8 @@ export type SyncResult = {
   createdTab: boolean;
   /** Export columns the tab has no column for (not written). */
   skippedColumns: string[];
+  /** The data rows were re-sorted by date (keepDateOrder). */
+  sorted?: boolean;
 };
 
 export type SyncOptions = {
@@ -64,6 +72,11 @@ export type SyncOptions = {
    * throws `partial`. Rows go in oldest first and the upsert is idempotent, so running the export again finishes it.
    */
   deadline?: number;
+  /**
+   * One tab for every month (a PayPal account's): rows appended for an older period than the tab's last rows would
+   * break the ledger order, so the data rows are then sorted by `schema.dateColumn` (whole rows move).
+   */
+  keepDateOrder?: boolean;
 };
 
 /** Cells per values:batchUpdate request (keeps each request near Google's ~2 MB guidance; 2000 rows max). */
@@ -90,11 +103,11 @@ function findTab(tabs: SheetTab[], name: string): SheetTab | undefined {
   return tabs.find((t) => t.title === name) ?? tabs.find((t) => t.title.trim().toLowerCase() === name.trim().toLowerCase());
 }
 
-/** Oldest first; same instant → lower id first (numeric ids compare by length, then text). */
+/** Oldest first; same instant → lower seq, then lower id first (numeric ids compare by length, then text). */
 function byDate(a: SheetRow, b: SheetRow): number {
   const d = Date.parse(a.date) - Date.parse(b.date);
   if (d) return d;
-  return a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return (a.seq ?? 0) - (b.seq ?? 0) || a.id.length - b.id.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 export async function syncRowsToSheet(
@@ -254,7 +267,30 @@ export async function syncRowsToSheet(
 
   if (!hasData) await api.styleHeader(tab.sheetId).catch(() => {}); // cosmetic only
 
+  /* ---- one tab for every period: keep its rows in date order (only when this run broke it, or it already was) */
+  let sorted = false;
+  const dateField = schema.dateColumn ? COLUMNS.indexOf(schema.dateColumn) : -1;
+  const dateCol = dateField >= 0 ? colOf[dateField] : -1;
+  if (opts.keepDateOrder && dateCol >= 0 && lastNeeded > 2) {
+    const rewritten = new Map(updates.map((u) => [u.row, text(u.values[dateField])]));
+    const dates: string[] = [];
+    for (let r = 2; r <= lastDataRow; r++) {
+      const d = rewritten.get(r) ?? text(existing[r - 1]?.[dateCol]);
+      if (d) dates.push(d);
+    }
+    for (const r of fresh) {
+      const d = text(r.values[dateField]);
+      if (d) dates.push(d);
+    }
+    // a sort is cosmetic: past the deadline it waits for the next export
+    if (dates.some((d, i) => i > 0 && dates[i - 1] > d) && !(opts.deadline && Date.now() > opts.deadline)) {
+      await api.sortRows(tab.sheetId, { start: 1, end: lastNeeded }, Math.max(tab.cols + addCols, width), dateCol);
+      sorted = true;
+    }
+  }
+
   return {
+    sorted,
     appended: fresh.length,
     updated: updates.length,
     unchanged,

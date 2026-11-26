@@ -2,6 +2,7 @@
   "crons": [
     { "path": "/api/cron/sheets", "schedule": "0 0 * * *" },
     { "path": "/api/cron/orders-sheets", "schedule": "0 0 * * *" },
-    { "path": "/api/cron/paypal-sheets", "schedule": "0 0 * * *" }
+    { "path": "/api/cron/paypal-sheets", "schedule": "0 0 * * *" },
+    { "path": "/api/cron/paypal-account-sheets", "schedule": "0 1 * * *" }
   ]
 }

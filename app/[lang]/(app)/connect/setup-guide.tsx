@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { CopyButton } from "@/components/stores/copy-button";
 import { IconAlert, IconExternal } from "@/components/ui/icons";
+import { cx } from "@/components/ui/primitives";
 import type { Locale } from "@/lib/i18n/config";
 import { connectMessages } from "@/lib/i18n/messages/stores";
 import { RECOMMENDED_SCOPES } from "@/lib/shopify/status";
@@ -28,12 +29,15 @@ function Code({ children }: { children: ReactNode }) {
   return <code className="rounded bg-surface-selected px-1 py-px font-mono text-xs break-all text-ink">{children}</code>;
 }
 
-/** Step-by-step Dev Dashboard + PayPal setup (no JS — a native <details> disclosure). */
-export function SetupGuide({ lang, open }: { lang: Locale; open: boolean }) {
+/**
+ * Step-by-step Dev Dashboard + PayPal setup (no JS — a native <details> disclosure).
+ * className: e.g. a max height + overflow-y-auto when the guide sticks beside the form.
+ */
+export function SetupGuide({ lang, open, className }: { lang: Locale; open: boolean; className?: string }) {
   const t = connectMessages[lang];
   const scopes = RECOMMENDED_SCOPES.join(",");
   return (
-    <section className="overflow-hidden rounded-[var(--radius-card)] bg-surface shadow-[var(--shadow-card)]">
+    <section className={cx("overflow-hidden rounded-[var(--radius-card)] bg-surface shadow-[var(--shadow-card)]", className)}>
       <details open={open} className="group">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
           <h2 className="text-[13px] font-semibold text-ink">{t.guideTitle}</h2>

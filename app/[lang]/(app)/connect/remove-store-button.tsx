@@ -33,7 +33,8 @@ export function RemoveStoreButton({
   confirmText: string;
 }) {
   return (
-    <form action={removeSavedStore}>
+    // relative z-[1]: above the row's stretched "Open" link, so a click here removes instead of opening the store
+    <form action={removeSavedStore} className="relative z-[1]">
       <input type="hidden" name="id" value={storeId} />
       <SubmitButton label={label} pendingLabel={pendingLabel} confirmText={confirmText} />
     </form>

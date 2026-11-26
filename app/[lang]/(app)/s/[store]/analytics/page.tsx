@@ -130,21 +130,26 @@ async function AnalyticsView({ params, searchParams }: Pick<PageProps<"/[lang]/s
           </div>
         </section>
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/*
+          Two columns from lg. Cards keep their own height (items-start) instead of stretching to the row's
+          tallest card, so a short list never ends in a block of empty white. Within each topic (sales, then
+          sessions) cards are paired by similar height: charts with charts, short lists with short lists.
+        */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
           {card(<TotalSalesOverTimeCard {...props} />)}
           {card(<SalesBreakdownCard {...props} />)}
-          {card(<SalesByChannelCard {...props} />, 220)}
           {card(<AverageOrderValueCard {...props} />)}
-          {card(<SalesByProductCard {...props} />, 320)}
           {card(<CustomersCard {...props} />)}
+          {card(<SalesByChannelCard {...props} />, 220)}
+          {card(<SalesBySocialCard {...props} />, 220)}
+          {card(<SalesByProductCard {...props} />, 320)}
+          {card(<AttributedSalesCard {...props} />, 220)}
           {card(<SessionsOverTimeCard {...props} />)}
           {card(<ConversionOverTimeCard {...props} />)}
           {card(<ConversionBreakdownCard {...props} />, 220)}
           {card(<SessionsByDeviceCard {...props} />, 180)}
           {card(<SessionsByLocationCard {...props} />, 320)}
           {card(<SessionsByReferrerCard {...props} />, 320)}
-          {card(<SalesBySocialCard {...props} />, 220)}
-          {card(<AttributedSalesCard {...props} />, 220)}
           <div className="min-w-0 lg:col-span-2">{card(<SessionsByLandingPageCard {...props} />, 320)}</div>
         </div>
       </PendingArea>

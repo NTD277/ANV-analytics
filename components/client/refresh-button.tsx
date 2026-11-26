@@ -3,11 +3,13 @@
 import { useTransition } from "react";
 import { refreshAllStores, refreshStore } from "@/app/actions";
 import { IconRefresh } from "@/components/ui/icons";
+import { buttonClass, cx, iconOnlyBelowSm, labelBelowSm } from "@/components/ui/primitives";
 
 /**
  * Expires the store's cached Shopify data (updateTag) and re-renders the page in the same round-trip.
  * If the action fails (typically an expired session → 401 from proxy.ts), reload instead of throwing
  * into the error boundary: the reload lands on /login?next=<this page>, or simply re-renders.
+ * Same look as the header's other buttons; icon-only on phones.
  */
 export function RefreshButton({ storeId, label, pendingLabel }: { storeId?: string; label: string; pendingLabel: string }) {
   const [pending, start] = useTransition();
@@ -24,11 +26,11 @@ export function RefreshButton({ storeId, label, pendingLabel }: { storeId?: stri
           }
         })
       }
-      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-surface px-2.5 text-xs font-medium shadow-[var(--shadow-button)] hover:bg-surface-hover disabled:opacity-60"
+      className={cx(buttonClass("secondary"), iconOnlyBelowSm)}
       title={label}
     >
-      <IconRefresh size={14} className={pending ? "animate-spin" : undefined} />
-      <span className="hidden sm:inline">{pending ? pendingLabel : label}</span>
+      <IconRefresh size={16} className={pending ? "animate-spin" : undefined} />
+      <span className={labelBelowSm}>{pending ? pendingLabel : label}</span>
     </button>
   );
 }

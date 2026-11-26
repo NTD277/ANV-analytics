@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
+import { SESSION_COOKIE, SUPERADMIN_COOKIE, verifySessionToken, verifySuperadminToken } from "@/lib/auth/session";
 import { defaultLocale, isLocale, LOCALE_COOKIE, type Locale } from "@/lib/i18n/config";
 
 /**
@@ -46,6 +46,15 @@ export async function proxy(req: NextRequest) {
     const url = new URL(`/${seg}/login`, req.url);
     if (pathname !== `/${seg}`) url.searchParams.set("next", pathname + search);
     return remember(NextResponse.redirect(url), req, seg);
+  }
+
+  // The PayPal account section exists only for the super admin (logged in with APP_PASSWORD_SUPERADMIN). For everyone
+  // else there is no such page: it goes to the store's PayPal page, and its exports / actions answer 404.
+  const account = pathname.match(/^\/(en|vi)\/s\/([^/]+)\/paypal\/account(\/.*)?$/);
+  if (account && !(await verifySuperadminToken(req.cookies.get(SUPERADMIN_COOKIE)?.value, Date.now()))) {
+    const page = (!account[3] || account[3] === "/") && (req.method === "GET" || req.method === "HEAD") && !req.headers.has("next-action");
+    if (!page) return new NextResponse("Not found", { status: 404, headers: { "content-type": "text/plain" } });
+    return remember(NextResponse.redirect(new URL(`/${account[1]}/s/${account[2]}/paypal`, req.url)), req, seg);
   }
 
   // /en/s/<store> → /en/s/<store>/orders

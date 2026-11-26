@@ -394,13 +394,16 @@ export function ConnectForm({
           open={paypalOpen}
           onToggle={(e) => setPaypalOpen(e.currentTarget.open)}
         >
-          <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
-            <svg width="12" height="12" viewBox="0 0 20 20" aria-hidden className="shrink-0 transition-transform group-open:rotate-90">
+          {/* label + help in one inline flow: on a phone the help wraps under "PayPal" at full width, not in a narrow column */}
+          <summary className="flex cursor-pointer list-none items-start gap-2 rounded-lg px-3 py-2 hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+            <svg width="12" height="12" viewBox="0 0 20 20" aria-hidden className="mt-1 shrink-0 transition-transform group-open:rotate-90">
               <path d="M8 5.5 12.5 10 8 14.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <span className="font-medium text-ink">{t.paypalSection}</span>
-            <span className="text-xs text-subdued">
-              ({t.optional}) · {t.paypalSectionHelp}
+            <span className="min-w-0">
+              <span className="font-medium text-ink">{t.paypalSection}</span>{" "}
+              <span className="text-xs text-subdued">
+                ({t.optional}) · {t.paypalSectionHelp}
+              </span>
             </span>
           </summary>
           <div className="grid gap-4 border-t border-line p-3 sm:grid-cols-2">
@@ -474,7 +477,11 @@ export function ConnectForm({
         </details>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-          <p className="text-xs text-subdued">{t.secretsNote}</p>
+          {/* where credentials go: this test, and (on a writable server) saving them here or in env variables */}
+          <div className="min-w-0 flex-1 basis-64 text-xs text-subdued">
+            <p>{t.secretsNote}</p>
+            {canWrite ? <p className="mt-1">{t.writableBody}</p> : null}
+          </div>
           <button type="submit" disabled={testing} className={buttonClass("primary")}>
             {testing ? t.testing : t.test}
           </button>
