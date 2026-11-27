@@ -50,7 +50,7 @@ export const ordersMessages = defineMessages({
     exportItems: "Export orders",
     sheetTitle: "Export orders to Google Sheets",
     sheetHowItWorks:
-      "One row per line item, in the layout of Shopify's order export (order details on each order's first row). Exporting again updates the rows already in the tab — payment, fulfillment, refunds — and adds new orders below; columns you added yourself are left alone.",
+      "One row per line item, with the columns of Shopify's order export; every row repeats the order's details (paid at, totals, addresses, payment …), so to add up totals count each order once. Exporting again updates the rows already in the tab — payment, fulfillment, refunds — and adds new orders below; columns you added yourself are left alone.",
     sheetAuto: "Automatic: every day at 00:00 UTC, all of this month's orders are updated in tab “{tab}”.",
     sheetSetupHint:
       "Set {vars} in the environment variables (see README) — orders go to their own spreadsheet. Share that spreadsheet with the service account's email as Editor.",
@@ -367,7 +367,7 @@ export const ordersMessages = defineMessages({
     exportItems: "Xuất đơn hàng",
     sheetTitle: "Xuất đơn hàng ra Google Sheets",
     sheetHowItWorks:
-      "Mỗi sản phẩm 1 dòng, đúng bố cục file export đơn hàng của Shopify (thông tin đơn nằm ở dòng đầu của mỗi đơn). Xuất lại sẽ cập nhật các dòng đã có — thanh toán, giao hàng, hoàn tiền — và thêm đơn mới xuống dưới; cột bạn tự thêm được giữ nguyên.",
+      "Mỗi sản phẩm 1 dòng, theo các cột của file export đơn hàng Shopify; mọi dòng đều lặp lại đủ thông tin đơn (ngày thanh toán, tổng tiền, địa chỉ, thanh toán …), nên khi cộng tổng hãy tính mỗi đơn một lần. Xuất lại sẽ cập nhật các dòng đã có — thanh toán, giao hàng, hoàn tiền — và thêm đơn mới xuống dưới; cột bạn tự thêm được giữ nguyên.",
     sheetAuto: "Tự động: mỗi ngày lúc 00:00 UTC, toàn bộ đơn hàng của tháng này được cập nhật vào tab “{tab}”.",
     sheetSetupHint:
       "Khai báo {vars} trong biến môi trường (xem README) — đơn hàng ghi vào một file Google Sheet riêng. Chia sẻ file đó cho email của service account với quyền Editor.",

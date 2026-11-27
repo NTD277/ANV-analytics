@@ -6,10 +6,14 @@ import type { Gql } from "./transactions";
 import { decimal2, ExportError, formatExportDateTime, type ExportFormat, type ExportScope } from "./transactions-export";
 
 /**
- * CSV export of orders in the exact layout of Shopify admin's Orders → Export ("orders_export.csv"):
- * 79 columns, one row per line item. The first row of an order carries every order field; the following
- * rows repeat only Name, Email, Created at, the Lineitem columns, Vendor and Lineitem discount.
- * Checked cell by cell against real Shopify exports of the same orders (scratchpad compare script):
+ * CSV export of orders in the columns of Shopify admin's Orders → Export ("orders_export.csv"): 79 columns,
+ * one row per line item. Unlike Shopify's file (order fields on an order's first row only, the following rows
+ * blank but for Name, Email, Created at and the line columns), EVERY row of an order repeats all of its order
+ * fields — Paid at, statuses, Subtotal … Total, Discount Amount, addresses, payment, Id, taxes … — so each row
+ * stands on its own when filtered or sorted (user request 2026-11-27, for CSV, Sheets and the cron alike).
+ * Summing an order-level column (Total, Subtotal …) over rows therefore counts an order once per line item:
+ * de-duplicate on Name / Id first. Apart from that fill, the cells match real Shopify exports of the same orders,
+ * checked cell by cell (scratchpad compare script):
  *  - dates in the shop timezone, "2026-11-14 21:57:43 UTC" (Rails Time#to_s: "UTC" for UTC shops,
  *    "+0700"-style offsets otherwise); a numeric zip gets a leading apostrophe ("'35146") like Shopify's;
  *  - Shopify writes some empty values as "" (Discount Code, Note Attributes, Tags, and the Lineitem compare
@@ -484,7 +488,8 @@ export function orderExportRows(o: RawOrder, lines: RawLine[], tz: string): Orde
     id: l.id.slice(l.id.lastIndexOf("/") + 1),
     orderId,
     date: o.createdAt,
-    cells: toCells(i === 0 ? { ...base, ...orderLevel, ...lineCells(l, true) } : { ...base, ...lineCells(l, false) }),
+    // every row carries the order's fields (not only the first, as in Shopify's own file)
+    cells: toCells({ ...base, ...orderLevel, ...lineCells(l, i === 0) }),
   }));
 }
 

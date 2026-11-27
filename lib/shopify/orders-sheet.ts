@@ -9,8 +9,9 @@ import { monthKey, syncMonthTab, type MonthSyncArgs, type MonthSyncResult } from
 const INCREMENTAL_DAYS = 3;
 
 /**
- * "Export to Sheets" of Orders: Shopify's order export columns (one row per line item, order fields on the
- * order's first row only — the same layout as the CSV, so sums of Total / Subtotal stay right) plus a trailing
+ * "Export to Sheets" of Orders: Shopify's order export columns (one row per line item, every row repeating the
+ * order's fields — the same layout as the CSV; summing Total / Subtotal over rows counts an order once per line
+ * item, so de-duplicate on Name / Id first) plus a trailing
  * "Lineitem ID" that makes repeated exports idempotent: a line already in the tab is rewritten in place when
  * one of its cells changed (paid, fulfilled, refunded …). A row without an ID (pasted from Shopify's CSV) is
  * matched on Name + Lineitem name + Lineitem quantity + Lineitem price.
