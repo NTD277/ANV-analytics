@@ -59,6 +59,8 @@ export type ProductDetail = {
   seoDescription: string | null;
   variantsCount: number;
   variants: ProductVariant[];
+  /** When this cache entry was filled (ISO): "Cập nhật 3 phút trước" in the page header. */
+  fetchedAt: string;
 };
 
 const PRODUCT_DETAIL_QUERY = /* GraphQL */ `
@@ -205,7 +207,7 @@ export function descriptionText(html: string | null | undefined): string {
 
 const isHttpUrl = (u: string | null | undefined): u is string => Boolean(u && /^https?:\/\//i.test(u));
 
-function toProduct(p: NonNullable<RawProduct["product"]>): ProductDetail {
+function toProduct(p: NonNullable<RawProduct["product"]>): Omit<ProductDetail, "fetchedAt"> {
   return {
     id: String(p.legacyResourceId),
     title: p.title,
@@ -267,7 +269,7 @@ export async function getProduct(storeId: string, id: string): Promise<DataResul
       result = { ok: false, error: { code: PRODUCT_NOT_FOUND, message: `Product ${id} was not found.` } };
     } else {
       const { data, errors } = await adminGraphql<RawProduct>(storeId, PRODUCT_DETAIL_QUERY, { id: `gid://shopify/Product/${id}`, variants: PRODUCT_VARIANTS_MAX });
-      if (data.product) result = { ok: true, data: toProduct(data.product) };
+      if (data.product) result = { ok: true, data: { ...toProduct(data.product), fetchedAt: new Date().toISOString() } };
       // a null product WITH an error (e.g. ACCESS_DENIED) is that error, not a deleted product
       else if (errors.length) {
         const e = errors[0];

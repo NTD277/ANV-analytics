@@ -1,15 +1,22 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { ClearFilters, FilterPill } from "@/components/client/filters";
-import { one, pageNumber, pickMany, type SP } from "@/components/payouts/params";
+import { UpdatedAt } from "@/components/client/updated-at";
+import { DateRangeControl } from "@/components/date-range-control";
+import { PaypalDisputesCard } from "@/components/paypal/disputes";
+import { disputesErrorText, PaypalErrorNote } from "@/components/paypal/error-note";
+import { pageNumber, pickMany, type SP } from "@/components/payouts/params";
 import { Money, PaypalErrorBanner, totalsByCurrency } from "@/components/payouts/ui";
+import { InfoTip } from "@/components/ui/info-tip";
 import { CursorPagination, hrefWith } from "@/components/ui/nav";
-import { Badge, Banner, Card, cx, EmptyState, Table, Td, Th, type BadgeTone } from "@/components/ui/primitives";
+import { Badge, Banner, Card, cx, EmptyState, stretchedLink, Table, Td, Th, type BadgeTone } from "@/components/ui/primitives";
 import type { ResolvedRange } from "@/lib/date-range";
-import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
+import { formatDate, formatDateTime, formatMoney, formatNumber, formatTimeZone } from "@/lib/format";
 import { fmt, intlLocale, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { paypalMessages } from "@/lib/i18n/messages/paypal";
-import { getStorePaypalActivity, listStorePaypalPayments, ordersSince, ownTransactions, parsePaypalView } from "@/lib/paypal/attribution";
+import { getStorePaypalActivity, listStorePaypalPayments, ordersSince, ownTransactions } from "@/lib/paypal/attribution";
+import { getStorePaypalDisputes } from "@/lib/paypal/disputes";
 import { EVENT_GROUPS } from "@/lib/paypal/events";
 import { eventLabel } from "@/lib/paypal/labels";
 import { getPaypalBalances, getPaypalTransactions, MAX_PAYPAL_ROWS, type PaypalTxn } from "@/lib/paypal/reporting";
@@ -21,7 +28,11 @@ import { listStores, normalizeShopDomain } from "@/lib/stores/repository";
 
 const PAGE_SIZE = 50;
 
-const PP_STATUS_TONE: Record<string, BadgeTone> = { S: "success", P: "attention", D: "critical", V: "warning" };
+/**
+ * Completed is what nearly every row is: neutral grey (as Shopify shows Paid), so colour is left for the rows that
+ * need a look — pending, denied, reversed.
+ */
+const PP_STATUS_TONE: Record<string, BadgeTone> = { S: "neutral", P: "attention", D: "critical", V: "warning" };
 
 /* ------------------------------------------------------------------ balances */
 
@@ -59,63 +70,163 @@ export async function PaypalBalancesCard({ ctx }: { ctx: StoreContext }) {
       ) : (
         <p className="text-subdued">{t.noBalances}</p>
       )}
-      {asOf ? <p className="mt-3 text-xs text-faint">{fmt(t.asOf, { time: formatDateTime(asOf, ctx.timeZone, ctx.lang) })}</p> : null}
+      {asOf ? <p className="mt-3 text-xs text-subdued">{fmt(t.asOf, { time: formatDateTime(asOf, ctx.timeZone, ctx.lang) })}</p> : null}
     </Card>
   );
 }
 
 /* ------------------------------------------------------------------ withdrawals to bank (PayPal "payouts") */
 
-/** Account-level: on a shared account it shows in the "whole account" view only (no store owns a withdrawal). */
-export async function PaypalWithdrawalsCard({ ctx, range }: { ctx: StoreContext; range: ResolvedRange }) {
+/**
+ * Account-level: shown only when the dates hold withdrawals (otherwise one line in the activity's filter bar says
+ * so), and only for a store's own account — on a shared one no store owns a withdrawal (the PayPal account page).
+ */
+function WithdrawalsCard({ rows, ctx }: { rows: PaypalTxn[]; ctx: StoreContext }) {
   const t = paypalMessages[ctx.lang];
-  const res = await getPaypalTransactions(ctx.store.paypalSource, range.from, range.to, ctx.timeZone);
-  if (!res.ok) return null; // the activity card below explains the error
-  const withdrawals = res.data.rows.filter((r) => r.group === "withdrawal" && r.status !== "D");
+  const withdrawals = rows.filter((r) => r.group === "withdrawal" && r.status !== "D");
+  if (!withdrawals.length) return null;
   const totals = totalsByCurrency(withdrawals, (r) => ({ amount: -r.gross, fee: -r.fee, net: -r.net }));
   const last = withdrawals[0];
-  // a stat card like Payouts' balance: small label, the total (or a faint dash), one line of detail
-  const detail = withdrawals.length
-    ? `${fmt(t.withdrawalsCount, { count: formatNumber(withdrawals.length, ctx.lang) })}` +
-      `${last ? ` · ${fmt(t.lastWithdrawal, { date: formatDate(last.date, ctx.timeZone, ctx.lang) })}` : ""} · `
-    : `${t.noWithdrawals} `;
+  // a stat card like Payouts' balance: small label, the total, one line of detail
   return (
     <Card>
       <h2 className="text-xs text-subdued">{t.withdrawalsTitle}</h2>
       <div className="flex flex-wrap items-baseline gap-x-5">
-        {withdrawals.length ? (
-          totals.map((x) => (
-            <p key={x.currency} className="text-2xl leading-8 font-semibold text-ink tnum">
-              {formatMoney(x.amount, x.currency, ctx.lang)}
-            </p>
-          ))
-        ) : (
-          <p className="text-2xl leading-8 font-semibold text-faint">—</p>
-        )}
+        {totals.map((x) => (
+          <p key={x.currency} className="text-2xl leading-8 font-semibold text-ink tnum">
+            {formatMoney(x.amount, x.currency, ctx.lang)}
+          </p>
+        ))}
       </div>
       <p className="mt-0.5 text-xs text-subdued">
-        {detail}
-        {t.withdrawalsHint}
+        {fmt(t.withdrawalsCount, { count: formatNumber(withdrawals.length, ctx.lang) })}
+        {last ? ` · ${fmt(t.lastWithdrawal, { date: formatDate(last.date, ctx.timeZone, ctx.lang) })}` : ""} · {t.withdrawalsHint}
       </p>
     </Card>
   );
 }
 
-/* ------------------------------------------------------------------ activity: summary + table */
+/* ------------------------------------------------------------------ open disputes (this store's) */
 
-export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp: SP; range: ResolvedRange }) {
+function StoreDisputes({
+  ctx,
+  nowMs,
+  res,
+}: {
+  ctx: StoreContext;
+  nowMs: number;
+  res: Awaited<ReturnType<typeof getStorePaypalDisputes>>;
+}) {
   const t = paypalMessages[ctx.lang];
-  const c = common[ctx.lang];
-  // a shared PayPal account: only this store's transactions unless ?view=account
-  const res = await getStorePaypalActivity(ctx.storeId, range.from, range.to, ctx.timeZone, parsePaypalView(one(sp.view)));
   if (!res.ok) {
+    // most often the app lacks the "Customer disputes" feature: one line and how to fix it, not a page error
     return (
-      <Card padded={false}>
-        <PaypalErrorBanner error={res.error} lang={ctx.lang} />
+      <Card title={t.disputesTitle}>
+        <p className="text-xs text-subdued">
+          <PaypalErrorNote lang={ctx.lang} error={res.error} short={t.disputesFailedShort} detail={disputesErrorText(ctx.lang, res.error)} />
+        </p>
       </Card>
     );
   }
-  const { rows, truncated, lastRefreshed } = res.data;
+  const { disputes, unknown } = res.data;
+  // nothing open: no card (the account page says "No open disputes" for every account)
+  if (!disputes.length && !unknown) return null;
+  return (
+    <PaypalDisputesCard
+      lang={ctx.lang}
+      timeZone={ctx.timeZone}
+      nowMs={nowMs}
+      hint={t.disputesHint}
+      sandbox={ctx.store.paypalSandbox}
+      rows={disputes.map((d) => ({ ...d, order: d.order ? { href: `${ctx.base}/orders/${d.order.id}`, name: d.order.name } : null }))}
+      notes={unknown ? <p>{t.disputesUnknown}</p> : undefined}
+    />
+  );
+}
+
+/* ------------------------------------------------------------------ activity: summary + table */
+
+/**
+ * The activity card's bar: the date range (it scopes the whole page, as on Orders and Payouts it sits with the
+ * table's filters), the event filter, and on the right the page's meta — no withdrawals, when the data was read,
+ * how fresh PayPal's data is (with what the table lists and in which time zone, on tap).
+ */
+function ActivityBar({
+  ctx,
+  sp,
+  range,
+  today,
+  meta,
+}: {
+  ctx: StoreContext;
+  sp: SP;
+  range: ResolvedRange;
+  today: string;
+  meta?: ReactNode;
+}) {
+  const t = paypalMessages[ctx.lang];
+  const c = common[ctx.lang];
+  const events = pickMany(sp.event, EVENT_GROUPS);
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-line p-2">
+      {/* the store's zone only when Shopify gave it (otherwise ctx.timeZone is the UTC fallback the banner explains) */}
+      <DateRangeControl lang={ctx.lang} range={range} today={today} timeZone={ctx.status.ok ? ctx.timeZone : undefined} />
+      <FilterPill
+        label={t.filterEvent}
+        param="event"
+        options={EVENT_GROUPS.map((g) => ({ value: g, label: t[`ev_${g}`] }))}
+        selected={events}
+        clearLabel={c.clear}
+      />
+      {events.length ? <ClearFilters params={["event"]} label={c.clearAll} /> : null}
+      {meta ? <span className="ml-auto flex flex-wrap items-center justify-end gap-x-1.5 px-1 text-xs text-subdued">{meta}</span> : null}
+    </div>
+  );
+}
+
+/**
+ * The page's content under the header: this store's open disputes, the withdrawals to bank (own account) and the
+ * activity table. `nowMs` = the page's request time (the disputes' "N days left").
+ */
+export async function PaypalActivity({
+  ctx,
+  sp,
+  range,
+  today,
+  nowMs,
+}: {
+  ctx: StoreContext;
+  sp: SP;
+  range: ResolvedRange;
+  today: string;
+  nowMs: number;
+}) {
+  const t = paypalMessages[ctx.lang];
+  const c = common[ctx.lang];
+  const shopifyCode = ctx.status.ok ? null : ctx.status.code;
+  const shared = Boolean(ctx.store.paypalSharedWith);
+  // a shared PayPal account: only this store's transactions, picked out by its Shopify orders. Always the store view:
+  // the whole shared account is the PayPal account page's (super admin; page.tsx sends ?view=account there)
+  const [res, disputes] = await Promise.all([
+    shopifyCode && shared
+      ? ({ ok: false, error: { code: "orders_lookup", message: shopifyCode } } as const)
+      : getStorePaypalActivity(ctx.storeId, range.from, range.to, ctx.timeZone, "store"),
+    getStorePaypalDisputes(ctx.storeId, { shopify: !shopifyCode }),
+  ]);
+  const disputesCard = <StoreDisputes ctx={ctx} nowMs={nowMs} res={disputes} />;
+  if (!res.ok) {
+    return (
+      <>
+        {disputesCard}
+        <Card padded={false}>
+          <h2 className="sr-only">{t.sectionActivity}</h2>
+          <ActivityBar ctx={ctx} sp={sp} range={range} today={today} />
+          <PaypalErrorBanner error={res.error} lang={ctx.lang} />
+        </Card>
+      </>
+    );
+  }
+  const { rows, truncated, lastRefreshed, fetchedAt } = res.data;
   const events = pickMany(sp.event, EVENT_GROUPS);
   const filtered = events.length ? rows.filter((r) => events.includes(r.group)) : rows;
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -124,7 +235,7 @@ export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp
 
   // PayPal invoice id = Shopify payment id (Express Checkout) → link the Shopify order when it matches.
   let orderByInvoice: Record<string, { id: string; name: string }> = res.data.orders ?? {};
-  if (!res.data.orders) {
+  if (!res.data.orders && !shopifyCode) {
     const ids = [...new Set(pageRows.map((r) => r.invoiceId).filter(isPaymentIdLike))].sort();
     const matches = ids.length ? await findOrdersByPaymentIds(ctx.storeId, ids) : null;
     orderByInvoice = matches?.ok ? matches.data : {};
@@ -132,25 +243,39 @@ export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp
 
   const path = `${ctx.base}/paypal`;
   const pageHref = (p: number) => hrefWith(path, sp, { page: p > 1 ? String(p) : null });
+  // the account's withdrawals: the rows are the whole account unless it is shared (store view)
+  const ownAccount = !res.data.sharedWith;
+  const noWithdrawals = ownAccount && !rows.some((r) => r.group === "withdrawal" && r.status !== "D");
+  const zoneNote = shopifyCode ? t.sectionAccountHintUtc : fmt(t.sectionAccountHint, { zone: formatTimeZone(ctx.timeZone, ctx.lang, today) });
+  const meta = (
+    <>
+      {noWithdrawals ? (
+        <>
+          <span>{t.noWithdrawals}</span>
+          <span aria-hidden>·</span>
+        </>
+      ) : null}
+      <UpdatedAt at={fetchedAt} lang={ctx.lang} timeZone={ctx.timeZone} />
+      <span aria-hidden>·</span>
+      <InfoTip
+        label={t.aboutData}
+        align="end"
+        trigger={lastRefreshed ? fmt(t.dataAsOf, { time: formatDateTime(lastRefreshed, ctx.timeZone, ctx.lang) }) : undefined}
+      >
+        {t.latency} {zoneNote}
+      </InfoTip>
+    </>
+  );
 
   return (
     <>
+      {disputesCard}
+      {ownAccount ? <WithdrawalsCard rows={rows} ctx={ctx} /> : null}
       {/* "Activity by event" (PaypalSummaryCard) is hidden at the user's request (2026-11-16) */}
       <Card padded={false}>
-        <div className="flex flex-wrap items-center gap-2 border-b border-line p-2">
-          <FilterPill
-            label={t.filterEvent}
-            param="event"
-            options={EVENT_GROUPS.map((g) => ({ value: g, label: t[`ev_${g}`] }))}
-            selected={events}
-            clearLabel={c.clear}
-          />
-          {events.length ? <ClearFilters params={["event"]} label={c.clearAll} /> : null}
-          <span className="ml-auto px-1 text-xs text-subdued">
-            {t.latency}
-            {lastRefreshed ? ` · ${fmt(t.asOf, { time: formatDateTime(lastRefreshed, ctx.timeZone, ctx.lang) })}` : ""}
-          </span>
-        </div>
+        {/* the page's one table: named for screen readers (the visible heading would repeat the page title) */}
+        <h2 className="sr-only">{t.sectionActivity}</h2>
+        <ActivityBar ctx={ctx} sp={sp} range={range} today={today} meta={meta} />
         {truncated ? (
           <div className="p-3">
             <Banner tone="warning" title={fmt(t.truncated, { count: formatNumber(MAX_PAYPAL_ROWS, ctx.lang) })} />
@@ -159,7 +284,7 @@ export async function PaypalActivity({ ctx, sp, range }: { ctx: StoreContext; sp
         {pageRows.length ? (
           <ActivityTable rows={pageRows} ctx={ctx} orderByInvoice={orderByInvoice} />
         ) : events.length ? (
-          <EmptyState title={c.noResults} hint={c.noResultsHint} />
+          <EmptyState title={c.noResults} hint={c.noResultsFiltersHint} />
         ) : (
           <EmptyState title={t.noAccountTxns} hint={t.noAccountTxnsHint} />
         )}
@@ -454,9 +579,10 @@ function ActivityTable({
         <tbody>
           {rows.map((r, i) => {
             const order = r.invoiceId ? orderByInvoice[r.invoiceId] : undefined;
-            // the Invoice column's content, for the line under the event while that column is hidden
+            // the Invoice column's content, for the line under the event while that column is hidden; there (phones,
+            // narrow tables) the order link stretches over the whole row, like the Orders and Payouts lists
             const ref = order ? (
-              <Link href={`${ctx.base}/orders/${order.id}`} className="font-medium text-accent hover:underline" title={t.matchHint}>
+              <Link href={`${ctx.base}/orders/${order.id}`} className={cx("font-medium text-accent hover:underline", stretchedLink)} title={t.matchHint}>
                 {order.name}
               </Link>
             ) : r.invoiceId ? (
@@ -467,7 +593,7 @@ function ActivityTable({
             return (
               <tr
                 key={`${r.id}-${i}`}
-                className={cx("hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
+                className={cx("relative hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
               >
                 <Td className={cx(COL.date, "text-subdued")}>
                   <TxnWhen iso={r.date} timeZone={ctx.timeZone} lang={ctx.lang} />

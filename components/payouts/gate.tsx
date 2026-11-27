@@ -48,5 +48,5 @@ export function PaymentsDataError({ error, ctx }: { error: { code: string; messa
       </div>
     );
   }
-  return <DataError error={error} lang={ctx.lang} />;
+  return <DataError error={error} lang={ctx.lang} storeId={ctx.storeId} />;
 }

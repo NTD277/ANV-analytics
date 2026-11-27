@@ -2,10 +2,11 @@
 
 import { useId, useRef, useState } from "react";
 import { useUrlState } from "@/components/client/url-state";
-import { Banner, Button, iconOnlyBelowSm, labelBelowSm } from "@/components/ui/primitives";
+import { Banner, Button, cx, iconOnlyBelowSm, labelBelowSm } from "@/components/ui/primitives";
 import { groupByAdmin, hasAdminEmails } from "@/lib/admin-groups";
 import { fmt } from "@/lib/i18n/config";
 import { DialogError, ExportModal, IconUpload, Spinner } from "./export-dialog";
+import { hiddenInSheetsMenu, useSheetsMenuItem } from "./sheets-menu";
 
 /**
  * "Export all stores" button + modal: pick a month and the connected stores, then each store's Order
@@ -449,10 +450,12 @@ export function AllStoresSheetDialog({
 /**
  * The "Export all stores" trigger: icon-only on phones (the label stays for screen readers and as the tooltip),
  * so a page header's actions fit one row. Render it `disabled` as the Suspense fallback while the dialog's data loads.
+ * Inside a SheetsMenu it is a text item of that menu on phones instead (the button hides there).
  */
 export function AllStoresButton({ label, onClick, disabled }: { label: string; onClick?: () => void; disabled?: boolean }) {
+  const inMenu = useSheetsMenuItem("all", label, onClick, Boolean(disabled));
   return (
-    <Button onClick={onClick} disabled={disabled} title={label} className={iconOnlyBelowSm}>
+    <Button onClick={onClick} disabled={disabled} title={label} className={cx(iconOnlyBelowSm, inMenu && hiddenInSheetsMenu)}>
       <IconStores />
       <span className={labelBelowSm}>{label}</span>
     </Button>

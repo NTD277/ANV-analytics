@@ -19,8 +19,14 @@ const nextConfig: NextConfig = {
     shopifyLive: { stale: 60, revalidate: 60, expire: 600 },
     // analytics, payouts, balance transactions
     shopifyReport: { stale: 300, revalidate: 900, expire: 3600 },
-    // failures are cached briefly so a broken store doesn't hammer Shopify
+    // transient failures (timeout, 5xx, unknown GraphQL error) are cached briefly so a broken store doesn't hammer Shopify
     shopifyError: { stale: 30, revalidate: 30, expire: 60 },
+    // THROTTLED after every retry: Shopify's bucket refills within seconds, so the next reload / "Try again" fetches
+    // again. expire = revalidate: no stale window (next dev would otherwise serve the same error once more).
+    shopifyThrottled: { stale: 5, revalidate: 5, expire: 5 },
+    // failures that don't fix themselves (frozen / locked store, app removed, wrong credentials or domain, missing
+    // scope): re-probing them every 30 s only wastes calls. Refresh and saving the store on Connect re-probe at once.
+    shopifyErrorPermanent: { stale: 300, revalidate: 300, expire: 600 },
   },
   poweredByHeader: false,
   turbopack: {

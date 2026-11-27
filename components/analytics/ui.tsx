@@ -1,30 +1,51 @@
 import { useId, type ReactNode } from "react";
 import { Delta } from "@/components/charts/bars";
 import { errorMessage } from "@/components/store-gate";
-import { Banner, cx, Skeleton } from "@/components/ui/primitives";
-import type { Locale } from "@/lib/i18n/config";
+import { InfoTip } from "@/components/ui/info-tip";
+import { cx, Skeleton } from "@/components/ui/primitives";
+import { fmt, type Locale } from "@/lib/i18n/config";
 import { analyticsMessages } from "@/lib/i18n/messages/analytics";
-import { common } from "@/lib/i18n/messages/common";
 import { changeLabel, changeSrText } from "./format";
 
 /** Building blocks shared by the analytics cards (server components). */
 
-/** Metric/card title with a dotted underline and a definition (mouse: title tooltip; AT: aria-describedby). */
-export function MetricTitle({ children, info, as: Tag = "h2", className }: { children: ReactNode; info?: string; as?: "h2" | "h3" | "p"; className?: string }) {
+/**
+ * Metric/card title with its definition behind an ⓘ button (InfoTip: tap, click or keyboard — a `title=` tooltip only
+ * ever worked with a mouse). Screen readers also get the definition as the heading's description (aria-describedby).
+ * The title and the button sit in one flex row, so the whole thing is ONE in-flow element (KPI_TILE counts on that),
+ * the ⓘ follows a one-line title and sits beside a wrapped one (never alone on a line), and the button's name is not
+ * part of the heading's text.
+ */
+export function MetricTitle({
+  children,
+  info,
+  lang,
+  as: Tag = "h2",
+  className,
+}: {
+  /** The metric name (also names the ⓘ button: "Định nghĩa: Doanh số gộp"). */
+  children: string;
+  info?: string;
+  lang: Locale;
+  as?: "h2" | "h3" | "p";
+  className?: string;
+}) {
   const id = useId();
+  const heading = (
+    <Tag className={cx("min-w-0 text-[13px] leading-5 font-semibold text-ink", className)} aria-describedby={info ? id : undefined}>
+      {children}
+    </Tag>
+  );
+  if (!info) return heading;
+  const t = analyticsMessages[lang];
   return (
-    <>
-      <Tag className={cx("text-[13px] leading-5 font-semibold text-ink", className)} aria-describedby={info ? id : undefined}>
-        <span title={info} className={info ? "cursor-help border-b border-dashed border-line-strong" : undefined}>
-          {children}
-        </span>
-      </Tag>
-      {info ? (
-        <span id={id} className="sr-only">
-          {info}
-        </span>
-      ) : null}
-    </>
+    <div className="flex min-w-0 items-start gap-0.5">
+      {heading}
+      <InfoTip label={fmt(t.definitionOf, { metric: children })}>{info}</InfoTip>
+      <span id={id} className="sr-only">
+        {info}
+      </span>
+    </div>
   );
 }
 
@@ -33,7 +54,11 @@ export function MetricTitle({ children, info, as: Tag = "h2", className }: { chi
  *
  * A relative change is undefined when the comparison value is 0 (ShopifyQL returns percent_change
  * null). Pass `value` + `previous` so that case still says something useful: "0%" when both are 0,
- * "▲ from 0" / "▼ from 0" otherwise. `title` adds a mouse tooltip (e.g. the comparison value).
+ * "▲ from 0" / "▼ from 0" otherwise.
+ *
+ * `detail` (e.g. "Kỳ so sánh: 43.700,20 US$" + the comparison dates) makes the change a button that opens it in an
+ * InfoTip, which phones and keyboards reach too; `detailLabel` names that popover (default "Kỳ so sánh").
+ * `title` is the older mouse-only tooltip; prefer `detail`. Don't wrap a Change that has `detail` in another button.
  */
 export function Change({
   change,
@@ -43,6 +68,8 @@ export function Change({
   value,
   previous,
   title,
+  detail,
+  detailLabel,
 }: {
   change: number | null | undefined;
   lang: Locale;
@@ -51,6 +78,8 @@ export function Change({
   value?: number | null;
   previous?: number | null;
   title?: string;
+  detail?: ReactNode;
+  detailLabel?: string;
 }) {
   if (hidden) return null;
   const t = analyticsMessages[lang];
@@ -69,19 +98,26 @@ export function Change({
     }
   }
   if (shown == null) return <Delta change={null} label="" />;
-  return (
-    <span className={cx("inline-flex", title && "cursor-help")} title={title}>
+  const inner = (
+    <span className={cx("inline-flex", title && detail == null && "cursor-help")} title={detail == null ? title : undefined}>
       <span aria-hidden>
         <Delta change={shown} label={label} invert={invert} />
       </span>
       {sr ? <span className="sr-only">{sr}</span> : null}
     </span>
   );
+  if (detail == null) return inner;
+  return (
+    <InfoTip label={detailLabel ?? t.comparisonColumn} trigger={inner} title={title}>
+      {detail}
+    </InfoTip>
+  );
 }
 
 export function AnalyticsCard({
   title,
   info,
+  lang,
   headline,
   change,
   aside,
@@ -90,6 +126,7 @@ export function AnalyticsCard({
 }: {
   title: string;
   info?: string;
+  lang: Locale;
   headline?: ReactNode;
   change?: ReactNode;
   aside?: ReactNode;
@@ -100,7 +137,9 @@ export function AnalyticsCard({
     <section className={cx("flex min-w-0 flex-col rounded-[var(--radius-card)] bg-surface p-4 shadow-[var(--shadow-card)]", className)}>
       <header className="mb-3 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <MetricTitle info={info}>{title}</MetricTitle>
+          <MetricTitle info={info} lang={lang}>
+            {title}
+          </MetricTitle>
           {headline != null ? (
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="text-xl leading-7 font-semibold text-ink tnum">{headline}</span>
@@ -115,14 +154,21 @@ export function AnalyticsCard({
   );
 }
 
-/** Card body when the card's query failed (keeps the card in the grid). */
-export function CardError({ title, error, lang }: { title: string; error: unknown; lang: Locale }) {
+/**
+ * A card whose query failed: its title, a "—" and the reason on one short line, keeping the card in the grid.
+ * Deliberately not a red banner with its own button: when Shopify throttles a long range, a dozen cards fail at
+ * once, and one page-level notice (AnalyticsLoadNotice) carries the explanation and the "Try again" for all of them.
+ */
+export function CardError({ title, info, error, lang }: { title: string; info?: string; error: unknown; lang: Locale }) {
   return (
-    <section className="flex min-w-0 flex-col gap-3 rounded-[var(--radius-card)] bg-surface p-4 shadow-[var(--shadow-card)]">
-      <MetricTitle>{title}</MetricTitle>
-      <Banner tone="critical" title={common[lang].errorTitle}>
-        {errorMessage(error, lang)}
-      </Banner>
+    <section className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-card)] bg-surface p-4 shadow-[var(--shadow-card)]">
+      <MetricTitle info={info} lang={lang}>
+        {title}
+      </MetricTitle>
+      <p aria-hidden className="text-xl leading-7 font-semibold text-faint">
+        —
+      </p>
+      <p className="line-clamp-3 text-xs break-words text-negative">{errorMessage(error, lang)}</p>
     </section>
   );
 }
@@ -156,7 +202,7 @@ export function RankedBars({ rows, emptyLabel }: { rows: RankedRow[]; emptyLabel
           {/* Phones: the value columns leave ~150px, so the label (and its sublabel) may use two lines. */}
           <span className="line-clamp-2 min-w-0 break-words sm:line-clamp-1" title={r.sublabel ? `${r.label} · ${r.sublabel}` : r.label}>
             <span className={r.muted ? "text-subdued" : "text-ink"}>{r.label}</span>
-            {r.sublabel ? <span className="ml-1.5 text-xs text-faint">{r.sublabel}</span> : null}
+            {r.sublabel ? <span className="ml-1.5 text-xs text-subdued">{r.sublabel}</span> : null}
           </span>
           <span className="flex items-center justify-end gap-2 whitespace-nowrap">
             {r.meta ? <span className="text-xs text-subdued tnum">{r.meta}</span> : null}
@@ -202,12 +248,35 @@ export function BarsLegend({ current, comparison }: { current: string; compariso
  */
 export const KPI_TILE = "row-span-3 grid min-w-0 grid-rows-subgrid items-start gap-y-1 bg-surface p-4";
 
+/** A full-width row in the KPI grid, under the tiles (the dispute rate): title, value and notes on one wrapping line. */
+export const KPI_ROW = "col-span-full flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-surface px-4 py-3";
+
+/** DisputeRateTile's line heights (28px value, 16px notes), so the row keeps its height when it streams in. */
+export function KpiRowSkeleton() {
+  return (
+    <div className={KPI_ROW} aria-busy="true">
+      <Skeleton className="h-3 w-40" />
+      <Skeleton className="my-1 h-5 w-16" />
+      <Skeleton className="my-0.5 h-3 w-48" />
+    </div>
+  );
+}
+
+/**
+ * KpiTile's three rows at their real heights — title 20px, value 28px + change 16px, sparkline 4px + 36px — so the
+ * KPI grid doesn't grow when the tiles stream in (it moved the whole page by ~28px, a layout shift).
+ */
 export function KpiSkeleton() {
   return (
     <div className={KPI_TILE} aria-busy="true">
-      <Skeleton className="mt-1 h-3 w-24" />
-      <Skeleton className="mt-1 h-5 w-28" />
-      <Skeleton className="mt-1 h-8 w-full self-end" />
+      <div className="flex h-5 items-center">
+        <Skeleton className="h-3 w-24" />
+      </div>
+      <div className="flex flex-col items-start">
+        <Skeleton className="my-1 h-5 w-28" />
+        <Skeleton className="my-0.5 h-3 w-12" />
+      </div>
+      <Skeleton className="mt-1 h-9 w-full self-end" />
     </div>
   );
 }

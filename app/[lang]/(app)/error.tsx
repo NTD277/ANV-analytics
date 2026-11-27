@@ -1,24 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
+import { AppErrorView } from "@/components/client/app-error";
 
-/** Last-resort boundary for the app area. Data components normally render <DataError> themselves. */
-export default function AppError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
-  useEffect(() => {
-    console.error(error);
-  }, [error]);
-  const vi = typeof document !== "undefined" && document.documentElement.lang === "vi";
-  return (
-    <div className="mx-auto max-w-xl px-4 py-16 text-center">
-      <h1 className="text-lg font-bold">{vi ? "Đã xảy ra lỗi" : "Something went wrong"}</h1>
-      <p className="mt-1 text-subdued">{error.digest ? `Ref: ${error.digest}` : error.message}</p>
-      <button
-        type="button"
-        onClick={reset}
-        className="mt-4 h-8 rounded-lg bg-surface px-3 font-medium shadow-[var(--shadow-button)] hover:bg-surface-hover"
-      >
-        {vi ? "Thử lại" : "Try again"}
-      </button>
-    </div>
-  );
+/**
+ * Last-resort boundary for every page of the app area (the sidebar and top bar stay). Data components normally
+ * render <DataError> themselves. Same view as app/[lang]/error.tsx, without a second <main>: the (app) layout
+ * already wraps pages in one.
+ */
+export default function AppError({ error, retry }: { error: unknown; retry: () => void }) {
+  return <AppErrorView error={error} retry={retry} landmark={false} />;
 }

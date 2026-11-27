@@ -18,6 +18,10 @@ import {
  * Updates run inside a transition so the current content stays on screen (dimmed) while the
  * server streams the new result — no skeleton flash on filter changes.
  *
+ * History: a discrete change (a view tab, a filter pill, the date range, the month, "Clear all", a page) PUSHES
+ * an entry, so Back undoes it. Changes where an entry per change would only be noise pass `replace: true`:
+ * the debounced search box, the language switch, the granularity select and sort controls.
+ *
  * We read the current URL from `window.location` at event time instead of `useSearchParams()`
  * so these client islands never force a Suspense boundary / client-side bailout.
  *
@@ -105,8 +109,11 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
 
 export type ParamUpdates = Record<string, string | string[] | null | undefined>;
 
-/** Keys removed whenever another filter changes (cursor pagination must restart). */
-export const PAGINATION_KEYS = ["after", "before", "page"];
+/**
+ * Keys removed whenever another filter changes (pagination must restart): the cursors, the cursor list's page
+ * number (`p`, PAGE_INDEX_PARAM in components/ui/nav.tsx) and the PayPal list's `page`.
+ */
+export const PAGINATION_KEYS = ["after", "before", "p", "page"];
 
 export function useUrlState() {
   const ctx = use(NavCtx);
@@ -128,9 +135,10 @@ export function useUrlState() {
     [currentUrl],
   );
 
+  /** Pushes a history entry unless `replace: true` (see the note on history above). */
   const setParams = useCallback(
     (updates: ParamUpdates, opts: NavigateOptions & { resetPage?: boolean } = {}) => {
-      navigate(hrefWith(updates, opts.resetPage ?? true), { replace: opts.replace ?? true, scroll: opts.scroll });
+      navigate(hrefWith(updates, opts.resetPage ?? true), { replace: opts.replace ?? false, scroll: opts.scroll });
     },
     [navigate, hrefWith],
   );

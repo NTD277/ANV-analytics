@@ -1,11 +1,12 @@
 import "server-only";
 import { demoPaypalOrders } from "@/lib/shopify/demo/payouts";
+import type { RawDispute } from "./disputes";
 import type { RawBalances, RawSearch, RawTxnDetail } from "./reporting";
 
 /**
  * Fake PayPal account activity for the demo store, derived from the demo PayPal Express Checkout orders:
- * T0006 payments (invoice id = Shopify payment id), T1107 refunds, a dispute hold/release pair and
- * weekly T0400 withdrawals to the bank. Never presented as real data.
+ * T0006 payments (invoice id = Shopify payment id), T1107 refunds, a dispute hold/release pair,
+ * weekly T0400 withdrawals to the bank, and a few open disputes. Never presented as real data.
  */
 
 const DAY = 86_400_000;
@@ -141,6 +142,49 @@ export function demoPaypalSearch(start: string, end: string, page: number, pageS
     total_pages: totalPages,
     last_refreshed_datetime: paypalTime(Date.now() - 2 * HOUR),
   };
+}
+
+let disputesMemo: { key: number; disputes: RawDispute[] } | null = null;
+
+/**
+ * Open disputes as GET /v1/customer/disputes/{id} returns them (every state, detail fields included): one the seller
+ * must answer in 4 days, a chargeback due tomorrow, one PayPal is reviewing. Their invoice numbers are demo PayPal
+ * orders' payment IDs, so they link to those orders.
+ */
+export function demoPaypalDisputes(): RawDispute[] {
+  const now = Date.now();
+  const key = Math.floor(now / (10 * 60_000));
+  if (disputesMemo?.key === key) return disputesMemo.disputes;
+  const orders = demoPaypalOrders().filter((o) => !o.refund && o.captureAt < now - 3 * DAY);
+  const pick = (daysAgo: number) => [...orders].sort((a, b) => Math.abs(a.at - (now - daysAgo * DAY)) - Math.abs(b.at - (now - daysAgo * DAY)))[0];
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const specs = [
+    { daysAgo: 12, state: "REQUIRED_ACTION", status: "WAITING_FOR_SELLER_RESPONSE", reason: "MERCHANDISE_OR_SERVICE_NOT_RECEIVED", stage: "INQUIRY", due: 4 * DAY + 5 * HOUR },
+    { daysAgo: 20, state: "REQUIRED_ACTION", status: "WAITING_FOR_SELLER_RESPONSE", reason: "UNAUTHORISED", stage: "CHARGEBACK", due: 20 * HOUR },
+    { daysAgo: 30, state: "UNDER_PAYPAL_REVIEW", status: "UNDER_REVIEW", reason: "MERCHANDISE_OR_SERVICE_NOT_AS_DESCRIBED", stage: "INQUIRY", due: null },
+  ];
+  const used = new Set<string>();
+  const disputes: RawDispute[] = [];
+  specs.forEach((s, i) => {
+    const o = pick(s.daysAgo);
+    if (!o || used.has(o.paymentId)) return;
+    used.add(o.paymentId);
+    const amount = { currency_code: "USD", value: o.amount.toFixed(2) };
+    disputes.push({
+      dispute_id: `PP-D-${String(41_207 + i * 1_311)}`,
+      create_time: iso(o.captureAt + 6 * DAY),
+      update_time: iso(now - 2 * HOUR),
+      reason: s.reason,
+      status: s.status,
+      dispute_state: s.state,
+      dispute_amount: amount,
+      dispute_life_cycle_stage: s.stage,
+      ...(s.due ? { seller_response_due_date: iso(now + s.due) } : {}),
+      disputed_transactions: [{ seller_transaction_id: txnId(900 + i), invoice_number: o.paymentId, gross_amount: amount }],
+    });
+  });
+  disputesMemo = { key, disputes };
+  return disputes;
 }
 
 /** Same shape as GET /v1/reporting/balances. */

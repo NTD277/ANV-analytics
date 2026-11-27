@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { getStore, type StoreConfig } from "@/lib/stores/repository";
 import { demoGraphql, isDemoStore } from "./demo";
+import type { ShopifyErrorCode } from "./error-codes";
 
 /**
  * Admin GraphQL client for Dev Dashboard apps (client credentials grant).
@@ -12,25 +13,13 @@ import { demoGraphql, isDemoStore } from "./demo";
  * - Callers pass a `storeId` only — secrets never enter `'use cache'` keys.
  * - THROTTLED (HTTP 200) is retried using the live throttleStatus; 401 re-mints once.
  * - Redirects are never followed (a custom domain answers 301 → bot-check page).
+ * - Failures are classified (error-codes.ts): a frozen / locked store, a redirect and a timeout each get their own
+ *   code, so the UI explains them correctly. Messages never carry a raw response body.
  */
 
 export const API_VERSION = "2026-10";
 
-export type ShopifyErrorCode =
-  | "store_not_found"
-  | "shop_not_permitted" // app and store not in the same organization
-  | "app_not_installed"
-  | "application_cannot_be_found" // wrong client id
-  | "invalid_client" // wrong secret (best guess; Shopify doesn't document the code)
-  | "shop_not_found"
-  | "network_or_redirect" // usually: a custom domain was used instead of xxx.myshopify.com
-  | "unauthorized"
-  | "access_denied" // missing scope
-  | "throttled"
-  | "max_cost_exceeded"
-  | "shop_inactive"
-  | "http_error"
-  | "graphql_error";
+export type { ShopifyErrorCode } from "./error-codes";
 
 export class ShopifyError extends Error {
   code: ShopifyErrorCode;
@@ -61,6 +50,76 @@ export type GraphqlResult<T> = {
     throttleStatus?: { maximumAvailable: number; currentlyAvailable: number; restoreRate: number };
   };
 };
+
+/* ------------------------------------------------------------------ failures */
+
+/**
+ * A fetch that threw. A redirect (we never follow them) is a DOMAIN problem: permanent, fixed on the Connect page —
+ * except a redirect from a domain that already is xxx.myshopify.com, which means the store was closed or renamed.
+ * A failed DNS lookup (ENOTFOUND / EAI_AGAIN) is a domain problem only for a custom host: *.myshopify.com has
+ * wildcard DNS (every name resolves, a store that doesn't exist answers 404), so there it means the resolver or the
+ * network failed for a moment. That, and anything else (timeout, connection reset …), is transient:
+ * "Shopify didn't respond in time", retried and cached briefly.
+ */
+function networkFailure(e: unknown, domain: string, what: string): ShopifyError {
+  const cause = String((e as { cause?: unknown }).cause ?? "");
+  const detail = `${what} failed: ${(e as Error)?.message ?? String(e)} ${cause}`.trim();
+  const myshopify = /\.myshopify\.com$/i.test(domain);
+  if (/redirect/i.test(cause)) return new ShopifyError(myshopify ? "shop_redirected" : "network_or_redirect", detail);
+  if (/ENOTFOUND|EAI_AGAIN/.test(cause) && !myshopify) return new ShopifyError("network_or_redirect", detail);
+  return new ShopifyError("network_timeout", detail);
+}
+
+/**
+ * A redirect answers the same every time: not worth another attempt. Everything else is retried — timeouts, resets
+ * and DNS failures (store domains are always *.myshopify.com, see networkFailure).
+ */
+function isDomainFailure(e: unknown): boolean {
+  return /redirect/i.test(String((e as { cause?: unknown }).cause ?? ""));
+}
+
+/**
+ * Shopify's own short error text from a JSON body: {"errors":"…"}, {"errors":[{"message":"…"}]}, {"error":"…"}.
+ * Null for HTML pages and anything else — the raw body never reaches the UI.
+ */
+function shopifyErrorText(body: string): string | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const pick = (v: unknown, depth = 0): string | null => {
+    if (typeof v === "string") return v;
+    if (depth > 2 || v == null || typeof v !== "object") return null;
+    if (Array.isArray(v)) return pick((v[0] as { message?: unknown } | undefined)?.message ?? v[0], depth + 1);
+    return pick(Object.values(v)[0], depth + 1);
+  };
+  const j = (json ?? {}) as { errors?: unknown; error_description?: unknown; error?: unknown };
+  const text = (pick(j.errors) ?? pick(j.error_description) ?? pick(j.error))?.replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, 120) : null;
+}
+
+/**
+ * A non-OK Admin API response. 402 (frozen: unpaid bill), 423 (locked) and "Unavailable Shop" = an inactive store;
+ * 403 = Shopify refuses the store as a whole (locked / flagged, or the app is blocked). The message is
+ * "HTTP <status>" plus, at most, Shopify's short error text.
+ */
+function httpFailure(status: number, body: string, requestId?: string | null): ShopifyError {
+  const text = shopifyErrorText(body);
+  const message = text ? `HTTP ${status}: ${text}` : `HTTP ${status}`;
+  if (status === 402 || status === 423 || /unavailable shop/i.test(body)) {
+    return new ShopifyError("shop_inactive", message, status, requestId);
+  }
+  if (status === 401) return new ShopifyError("unauthorized", message, status, requestId);
+  if (status === 403) return new ShopifyError("shop_forbidden", message, status, requestId);
+  return new ShopifyError("http_error", message, status, requestId);
+}
+
+/** Operation name for logs ("query OrdersList(…)" → "OrdersList"). */
+function opName(query: string): string {
+  return query.match(/(?:query|mutation)\s+(\w+)/)?.[1] ?? "anonymous";
+}
 
 /* ------------------------------------------------------------------ tokens */
 
@@ -113,17 +172,18 @@ async function mintToken(store: StoreConfig): Promise<CachedToken> {
         }),
       });
     } catch (e) {
-      const cause = String((e as { cause?: unknown }).cause ?? "");
       // Shopify returns the same token within the minute, so retrying a slow mint is safe.
-      if (/redirect/i.test(cause) || i === MINT_TIMEOUTS_MS.length - 1) {
-        throw new ShopifyError("network_or_redirect", `Token request failed: ${(e as Error).message} ${cause}`.trim());
-      }
+      if (isDomainFailure(e) || i === MINT_TIMEOUTS_MS.length - 1) throw networkFailure(e, store.domain, "Token request");
     }
   }
-  if (!res) throw new ShopifyError("network_or_redirect", "Token request failed");
-  const json = (await res.json().catch(() => null)) as
-    | { access_token?: string; scope?: string; expires_in?: number; error?: string; error_description?: string; errors?: string }
-    | null;
+  if (!res) throw new ShopifyError("network_timeout", "Token request failed");
+  const body = await res.text().catch(() => "");
+  let json: { access_token?: string; scope?: string; expires_in?: number; error?: string; error_description?: string; errors?: string } | null;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    json = null;
+  }
   if (!res.ok || !json?.access_token) {
     const requestId = res.headers.get("x-request-id");
     if (res.status === 404) throw new ShopifyError("shop_not_found", "No store exists at this myshopify domain.", 404, requestId);
@@ -136,8 +196,13 @@ async function mintToken(store: StoreConfig): Promise<CachedToken> {
           ? "application_cannot_be_found"
           : res.status === 401 || raw.includes("invalid_client")
             ? "invalid_client"
-            : "http_error";
-    throw new ShopifyError(code, (json?.error_description || json?.error || `HTTP ${res.status}`).toString(), res.status, requestId);
+            : res.status === 402 || res.status === 423 || /unavailable shop/i.test(body)
+              ? "shop_inactive"
+              : res.status === 403
+                ? "shop_forbidden"
+                : "http_error";
+    const text = typeof json?.error_description === "string" ? json.error_description : typeof json?.error === "string" ? json.error : null;
+    throw new ShopifyError(code, text?.slice(0, 200) || shopifyErrorText(body) || `HTTP ${res.status}`, res.status, requestId);
   }
   const ttl = typeof json.expires_in === "number" ? json.expires_in : 86399;
   const entry: CachedToken = {
@@ -234,14 +299,13 @@ export async function adminGraphql<T>(
         signal: AbortSignal.timeout(GRAPHQL_TIMEOUT_MS),
       });
     } catch (e) {
-      const cause = String((e as { cause?: unknown }).cause ?? "");
-      // transient socket errors (ECONNRESET, ETIMEDOUT …) are retried; a redirect means a wrong domain
-      if (!/redirect/i.test(cause) && networkRetries < 2) {
+      // transient socket / DNS errors (ECONNRESET, ETIMEDOUT, ENOTFOUND …) are retried; a redirect means a wrong domain
+      if (!isDomainFailure(e) && networkRetries < 2) {
         networkRetries++;
         await sleep(400 * networkRetries);
         continue;
       }
-      throw new ShopifyError("network_or_redirect", `GraphQL request failed: ${(e as Error).message} ${cause}`.trim());
+      throw networkFailure(e, store.domain, "GraphQL request");
     }
     const requestId = res.headers.get("x-request-id");
 
@@ -250,13 +314,12 @@ export async function adminGraphql<T>(
       tokens.delete(tokenKey(store));
       continue; // re-mint once (secret rotated / app reinstalled)
     }
-    if (!res.ok) {
-      const body = (await res.text().catch(() => "")).slice(0, 300);
-      const code: ShopifyErrorCode = res.status === 401 ? "unauthorized" : "http_error";
-      throw new ShopifyError(code, body || `HTTP ${res.status}`, res.status, requestId);
-    }
+    if (!res.ok) throw httpFailure(res.status, await res.text().catch(() => ""), requestId);
 
-    const json = (await res.json()) as {
+    const json = (await res.json().catch(() => {
+      // e.g. an HTML maintenance page with status 200; the parser's message would quote the body
+      throw new ShopifyError("http_error", `HTTP ${res.status}: not a JSON response`, res.status, requestId);
+    })) as {
       data?: T | null;
       errors?: GraphqlError[];
       extensions?: { cost?: GraphqlResult<T>["cost"] };
@@ -267,8 +330,15 @@ export async function adminGraphql<T>(
     if (errors.some((e) => e.extensions?.code === "THROTTLED")) {
       const ts = cost?.throttleStatus;
       const need = cost?.requestedQueryCost ?? 0;
-      const wait = ts && ts.restoreRate > 0 ? ((need - ts.currentlyAvailable) / ts.restoreRate) * 1000 : 1000 * 2 ** attempt;
-      await sleep(Math.min(10_000, Math.max(1000, wait)));
+      const base = ts && ts.restoreRate > 0 ? ((need - ts.currentlyAvailable) / ts.restoreRate) * 1000 : 1000 * 2 ** attempt;
+      // ±20 % jitter: requests of one page throttled together must not all wake up (and collide) at the same moment
+      const wait = Math.round(Math.min(10_000, Math.max(1000, base * (0.8 + Math.random() * 0.4))));
+      // one line per stall, so slow cards can be told apart from slow ShopifyQL (no token, no query text)
+      console.warn(
+        `[shopify] ${store.id} ${opName(query)} throttled, waiting ${wait} ms ` +
+          `(attempt ${attempt + 1}/8, cost ${need}, available ${ts?.currentlyAvailable ?? "?"}/${ts?.maximumAvailable ?? "?"})`,
+      );
+      await sleep(wait);
       continue;
     }
 
@@ -287,11 +357,11 @@ export async function adminGraphql<T>(
     }
 
     if (process.env.SHOPIFY_DEBUG_COST === "1" && cost) {
-      const op = query.match(/(?:query|mutation)\s+(\w+)/)?.[1] ?? "anonymous";
-      console.log(`[shopify] ${store.id} ${op} cost=${cost.actualQueryCost}/${cost.requestedQueryCost} avail=${cost.throttleStatus?.currentlyAvailable}`);
+      console.log(`[shopify] ${store.id} ${opName(query)} cost=${cost.actualQueryCost}/${cost.requestedQueryCost} avail=${cost.throttleStatus?.currentlyAvailable}`);
     }
     return { data: json.data, errors, cost };
   }
+  console.warn(`[shopify] ${store.id} ${opName(query)} still throttled after 8 attempts, giving up`);
   throw new ShopifyError("throttled", "Shopify API is throttling requests. Try again in a moment.");
 }
 
@@ -316,11 +386,11 @@ export async function adminRest<T>(storeId: string, pathAndQuery: string): Promi
         signal: AbortSignal.timeout(GRAPHQL_TIMEOUT_MS),
       });
     } catch (e) {
-      if (attempt < 2) {
+      if (!isDomainFailure(e) && attempt < 2) {
         await sleep(400 * (attempt + 1));
         continue;
       }
-      throw new ShopifyError("network_or_redirect", `REST request failed: ${(e as Error).message}`);
+      throw networkFailure(e, store.domain, "REST request");
     }
     if (res.status === 401 && !refreshed) {
       refreshed = true;
@@ -328,12 +398,19 @@ export async function adminRest<T>(storeId: string, pathAndQuery: string): Promi
       continue;
     }
     if (res.status === 429) {
-      await sleep(Math.min(10_000, Number(res.headers.get("retry-after") ?? "1") * 1000 || 1000));
+      const wait = Math.min(10_000, Number(res.headers.get("retry-after") ?? "1") * 1000 || 1000);
+      console.warn(`[shopify] ${store.id} REST ${pathAndQuery.split("?")[0]} throttled, waiting ${wait} ms (attempt ${attempt + 1}/6)`);
+      await sleep(wait);
       continue;
     }
     if (!res.ok) {
-      const body = (await res.text().catch(() => "")).slice(0, 300);
-      throw new ShopifyError(res.status === 403 ? "access_denied" : "http_error", body || `HTTP ${res.status}`, res.status, res.headers.get("x-request-id"));
+      const body = await res.text().catch(() => "");
+      const requestId = res.headers.get("x-request-id");
+      // REST answers 403 for a missing scope (GraphQL reports that as ACCESS_DENIED inside a 200)
+      if (res.status === 403 && !/unavailable shop/i.test(body)) {
+        throw new ShopifyError("access_denied", shopifyErrorText(body) ?? "HTTP 403", 403, requestId);
+      }
+      throw httpFailure(res.status, body, requestId);
     }
     return (await res.json()) as T;
   }
@@ -356,10 +433,10 @@ export async function adminGraphqlWithToken<T>(
     cache: "no-store",
     headers: { "Content-Type": "application/json", Accept: "application/json", "X-Shopify-Access-Token": token },
     body: JSON.stringify({ query, variables }),
-  }).catch((e: Error) => {
-    throw new ShopifyError("network_or_redirect", e.message);
+  }).catch((e: unknown) => {
+    throw networkFailure(e, domain, "GraphQL request");
   });
-  if (!res.ok) throw new ShopifyError(res.status === 401 ? "unauthorized" : "http_error", `HTTP ${res.status}`, res.status);
+  if (!res.ok) throw httpFailure(res.status, await res.text().catch(() => ""), res.headers.get("x-request-id"));
   const json = (await res.json()) as { data?: T | null; errors?: GraphqlError[]; extensions?: { cost?: GraphqlResult<T>["cost"] } };
   if (json.data == null) throw new ShopifyError("graphql_error", json.errors?.[0]?.message ?? "Empty GraphQL response");
   return { data: json.data, errors: json.errors ?? [], cost: json.extensions?.cost };

@@ -19,8 +19,14 @@
   --color-nav-ink: #e3e3e3;
   --color-line: #e3e3e3;
   --color-line-strong: #cccccc;
+  /* Border of text / search / date inputs (border-input-border): 3.45:1 on white, the 3:1 WCAG 1.4.11 asks of a
+     field's boundary (Polaris uses the same value). line-strong (1.61:1) stays for dividers and dashed pills. */
+  --color-input-border: #8a8a8a;
   --color-ink: #303030;
+  /* Secondary text: 5.9:1 on white, 5.2:1 on the sidebar. */
   --color-subdued: #616161;
+  /* 3.45:1 — below AA for text. Only for "—" placeholders, zero values, struck-through originals, disabled text
+     and input placeholders, where low emphasis is the point; real text, however secondary, is text-subdued. */
   --color-faint: #8a8a8a;
   --color-accent: #005bd3;
   --color-accent-hover: #004299;
@@ -63,6 +69,9 @@
 
 html {
   color-scheme: light;
+  /* The sticky 56px top bar would cover what Tab / Shift+Tab, the skip link or an #anchor scrolls to
+     (WCAG 2.4.11): keep that much room, plus 8px, above the target. */
+  scroll-padding-top: 4rem;
 }
 
 body {
@@ -71,6 +80,19 @@ body {
   font-size: 13px;
   line-height: 20px;
   -webkit-font-smoothing: antialiased;
+}
+
+/*
+ * iOS Safari zooms the page when a text field under 16px gets focus, and stays zoomed after blur. Touch screens
+ * get 16px input text; desktop keeps the 13px density. Unlayered on purpose: it beats `text-[13px]` (in
+ * @layer utilities), which a rule in @layer base would not. Don't use maximum-scale instead: zoom must stay possible.
+ */
+@media (pointer: coarse) {
+  input:not([type="radio"]):not([type="checkbox"]):not([type="range"]):not([type="hidden"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 /* Tabular figures everywhere numbers line up (tables, KPIs). */

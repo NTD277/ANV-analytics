@@ -1,5 +1,7 @@
 import Link from "next/link";
 import type { ComponentProps, ReactNode } from "react";
+import { isLocale, type Locale } from "@/lib/i18n/config";
+import { common } from "@/lib/i18n/messages/common";
 import { IconAlert, IconChevronLeft } from "./icons";
 
 /* ------------------------------------------------------------------ helpers */
@@ -8,12 +10,29 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
 
+/**
+ * The UI language of an app path ("/vi/s/…" → "vi"; anything else → "en"). Lets shared components label
+ * themselves from the links they are given, without every caller passing `lang`.
+ */
+export function localeOfHref(href: string): Locale {
+  const segment = href.split(/[/?#]/)[1];
+  return isLocale(segment) ? segment : "en";
+}
+
 /* ------------------------------------------------------------------ Page */
 
+/**
+ * Page header (back chevron, title, subtitle, actions) above the page's cards.
+ *
+ * The header row is the `page` container (`@container/page`): header actions go icon-only by the width of the
+ * content column, not the viewport (see `iconOnlyBelowSm`), so a tablet with the sidebar open gets one row too.
+ * The back chevron is named in the page's language (taken from `backHref`, or `backLabel`).
+ */
 export function Page({
   title,
   subtitle,
   backHref,
+  backLabel,
   actions,
   children,
   wide = false,
@@ -21,6 +40,8 @@ export function Page({
   title: ReactNode;
   subtitle?: ReactNode;
   backHref?: string;
+  /** Accessible name of the back chevron; default common.back in the language of `backHref`. */
+  backLabel?: string;
   actions?: ReactNode;
   children: ReactNode;
   wide?: boolean;
@@ -31,15 +52,16 @@ export function Page({
         items-start: the back chevron and the actions line up with the title line, not with the middle of a
         title + subtitle block. The title group's width is the title's own width (flex-auto, the subtitle doesn't
         count), so the actions sit beside a title that fits and move below a long one instead of truncating it.
+        @container/page: this row spans the content column; its width decides when actions drop their labels.
       */}
-      <div className="mb-4 flex flex-wrap items-start gap-3">
+      <div className="@container/page mb-4 flex flex-wrap items-start gap-3">
         <div className="flex min-w-0 flex-auto items-start gap-2">
           {backHref ? (
             <Link
               href={backHref}
               // size-7 = the h1's leading-7: centred on the title line
               className="grid size-7 shrink-0 place-items-center rounded-lg text-subdued hover:bg-black/5"
-              aria-label="Back"
+              aria-label={backLabel ?? common[localeOfHref(backHref)].back}
             >
               <IconChevronLeft />
             </Link>
@@ -163,12 +185,14 @@ export function Button({
 }
 
 /**
- * A header/toolbar button that shows only its icon on phones (< sm), so a page's actions fit one row:
+ * A header/toolbar button that shows only its icon when room is short, so a page's actions fit one row:
  * add `iconOnlyBelowSm` to the button, wrap its label in `<span className={labelBelowSm}>` (screen readers still
  * read it) and give the button `title={label}` for the tooltip.
+ * Inside a Page header the rule follows the content column: icon-only below 42rem (`@max-2xl/page`), which covers
+ * phones and a tablet with the 240px sidebar open. Anywhere else it falls back to the viewport (< sm).
  */
-export const iconOnlyBelowSm = "max-sm:w-8 max-sm:px-0";
-export const labelBelowSm = "max-sm:sr-only";
+export const iconOnlyBelowSm = "max-sm:w-8 max-sm:px-0 @max-2xl/page:w-8 @max-2xl/page:px-0";
+export const labelBelowSm = "max-sm:sr-only @max-2xl/page:sr-only";
 
 export function LinkButton({
   variant = "secondary",

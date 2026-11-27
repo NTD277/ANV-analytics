@@ -100,7 +100,7 @@ function NavLink({ item, active }: { item: Item; active: boolean }) {
     <Link
       href={item.href}
       aria-current={active ? "page" : undefined}
-      className={`flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] transition-colors ${item.indent ? "pl-8 font-medium" : "font-semibold"} ${
+      className={`${navRowClass} ${item.indent ? "pl-8 font-medium" : "font-semibold"} ${
         active ? "bg-surface text-ink shadow-[var(--shadow-card)]" : "text-ink/80 hover:bg-black/5"
       }`}
     >
@@ -110,11 +110,29 @@ function NavLink({ item, active }: { item: Item; active: boolean }) {
   );
 }
 
+/**
+ * One row of the navigation (also the drawer's log-out row, components/client/nav.tsx). 32px with a mouse; 44px
+ * on touch screens, where 32px rows 2px apart are easy to mis-tap.
+ */
+export const navRowClass = "flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] transition-colors pointer-coarse:h-11";
+
+/* text-subdued, not faint: 11px uppercase on the #ebebeb sidebar needs the 5.2:1 */
 function Heading({ children }: { children: ReactNode }) {
-  return <p className="px-2 pt-4 pb-1 text-[11px] font-semibold tracking-wide text-faint uppercase">{children}</p>;
+  return <p className="px-2 pt-4 pb-1 text-[11px] font-semibold tracking-wide text-subdued uppercase">{children}</p>;
 }
 
-export function AppNav({ lang, stores, labels }: { lang: string; stores: NavStore[]; labels: AppNavLabels }) {
+/** `footer`: extra rows under "Connect a store" (the drawer puts the log-out row there on phones). */
+export function AppNav({
+  lang,
+  stores,
+  labels,
+  footer,
+}: {
+  lang: string;
+  stores: NavStore[];
+  labels: AppNavLabels;
+  footer?: ReactNode;
+}) {
   const pathname = usePathname();
   const pathId = storeIdFromPath(pathname);
   const currentId = pathId && stores.some((s) => s.id === pathId) ? pathId : null;
@@ -174,8 +192,9 @@ export function AppNav({ lang, stores, labels }: { lang: string; stores: NavStor
         <p className="px-2 py-1 text-xs text-subdued">{labels.pickStore}</p>
       )}
 
-      <div className="mt-auto border-t border-black/10 pt-2">
+      <div className="mt-auto flex flex-col gap-0.5 border-t border-black/10 pt-2">
         <NavLink item={connect} active={active === connect.href} />
+        {footer}
       </div>
     </nav>
   );
@@ -243,7 +262,7 @@ export function MobileNav({ openLabel, closeLabel, children }: { openLabel: stri
         onClick={() => setOpen(true)}
         aria-label={openLabel}
         aria-expanded={open}
-        className="grid size-8 shrink-0 place-items-center rounded-lg text-nav-ink hover:bg-white/10 md:hidden"
+        className="grid size-8 shrink-0 place-items-center rounded-lg text-nav-ink hover:bg-white/10 md:hidden pointer-coarse:size-10"
       >
         <IconMenu size={18} />
       </button>
@@ -261,7 +280,7 @@ export function MobileNav({ openLabel, closeLabel, children }: { openLabel: stri
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label={closeLabel}
-                className="grid size-8 place-items-center rounded-lg text-subdued hover:bg-black/5"
+                className="grid size-8 place-items-center rounded-lg text-subdued hover:bg-black/5 pointer-coarse:size-10"
               >
                 <IconX size={18} />
               </button>

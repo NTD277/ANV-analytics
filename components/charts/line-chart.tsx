@@ -70,7 +70,7 @@ export function LineChart({
     <figure className="m-0">
       <div className="flex" style={{ height }}>
         {/* y axis */}
-        <div className="relative w-12 shrink-0 text-[11px] text-faint tnum">
+        <div className="relative w-12 shrink-0 text-[11px] text-subdued tnum">
           {ticks.map((t) => (
             <span
               key={t}
@@ -109,7 +109,7 @@ export function LineChart({
         </div>
       </div>
       {/* x axis */}
-      <div className="relative ml-12 h-5 text-[11px] text-faint">
+      <div className="relative ml-12 h-5 text-[11px] text-subdued">
         {labelIdx.map((i) => (
           <span
             key={i}

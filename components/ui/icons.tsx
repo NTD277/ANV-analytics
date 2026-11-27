@@ -81,6 +81,10 @@ export const IconGlobe = (p: IconProps) => (
 export const IconAlert = (p: IconProps) => (
   <svg {...base(p)}><circle cx="10" cy="10" r="7" /><path d="M10 6.5v4M10 13.5v.01" /></svg>
 );
+/** ⓘ — the trigger of an InfoTip (components/ui/info-tip.tsx). */
+export const IconInfo = (p: IconProps) => (
+  <svg {...base(p)}><circle cx="10" cy="10" r="7" /><path d="M10 9v4.5M10 6.5v.01" /></svg>
+);
 export const IconCheck = (p: IconProps) => (
   <svg {...base(p)}><path d="m5 10.5 3 3 7-7" /></svg>
 );

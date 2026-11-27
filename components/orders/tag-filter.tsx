@@ -34,6 +34,7 @@ export function TagFilter({
   return (
     <Popover
       width={260}
+      label={labels.title}
       trigger={({ open, toggle, id }) => (
         <button
           type="button"
@@ -70,7 +71,7 @@ export function TagFilter({
               placeholder={labels.placeholder}
               maxLength={80}
               autoComplete="off"
-              className="h-8 min-w-0 flex-1 rounded-lg border border-line-strong bg-surface px-2 text-[13px] outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20"
+              className="h-8 min-w-0 flex-1 rounded-lg border border-input-border bg-surface px-2 text-[13px] outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20"
             />
             <button
               type="submit"

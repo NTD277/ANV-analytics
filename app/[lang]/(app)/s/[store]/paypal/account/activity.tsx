@@ -1,9 +1,14 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { ClearFilters, FilterPill } from "@/components/client/filters";
+import { UpdatedAt } from "@/components/client/updated-at";
+import { DateRangeControl } from "@/components/date-range-control";
 import { pageNumber, pickMany, type SP } from "@/components/payouts/params";
 import { Money, PaypalErrorBanner } from "@/components/payouts/ui";
+import { IconGlobe } from "@/components/ui/icons";
+import { InfoTip } from "@/components/ui/info-tip";
 import { CursorPagination, hrefWith } from "@/components/ui/nav";
-import { Badge, Banner, Card, cx, EmptyState, Table, Td, Th } from "@/components/ui/primitives";
+import { Badge, Banner, Card, cx, EmptyState, stretchedLink, Table, Td, Th } from "@/components/ui/primitives";
 import type { ResolvedRange } from "@/lib/date-range";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { fmt } from "@/lib/i18n/config";
@@ -19,16 +24,62 @@ import { NetParts, TxnLabel, TxnStatusBadge, TxnWhen } from "../account-section"
 
 /** The PayPal account page's table: every transaction of the account, with its store and the balance after it. */
 
-export async function PaypalAccountActivity({
+/**
+ * The table's bar, like the store PayPal page's: the date range (UTC: every PayPal account's dates — said next to it,
+ * not "store time"), the event filter, and on the right when the data was read and how fresh PayPal's data is.
+ */
+function AccountActivityBar({
   ctx,
   account,
   sp,
   range,
+  today,
+  meta,
 }: {
   ctx: StoreContext;
   account: PaypalAccountContext;
   sp: SP;
   range: ResolvedRange;
+  today: string;
+  meta?: ReactNode;
+}) {
+  const t = paypalMessages[ctx.lang];
+  const c = common[ctx.lang];
+  const events = pickMany(sp.event, EVENT_GROUPS);
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-y border-line p-2">
+      <DateRangeControl lang={ctx.lang} range={range} today={today} />
+      <span className="inline-flex h-8 items-center gap-1 text-xs whitespace-nowrap text-subdued max-sm:order-last">
+        <IconGlobe size={14} className="shrink-0" />
+        <InfoTip label={t.accountZoneShort} trigger={t.accountZoneShort}>
+          {t.accountZone} ({account.timeZone})
+        </InfoTip>
+      </span>
+      <FilterPill
+        label={t.filterEvent}
+        param="event"
+        options={EVENT_GROUPS.map((g) => ({ value: g, label: t[`ev_${g}`] }))}
+        selected={events}
+        clearLabel={c.clear}
+      />
+      {events.length ? <ClearFilters params={["event"]} label={c.clearAll} /> : null}
+      {meta ? <span className="ml-auto flex flex-wrap items-center justify-end gap-x-1.5 px-1 text-xs text-subdued">{meta}</span> : null}
+    </div>
+  );
+}
+
+export async function PaypalAccountActivity({
+  ctx,
+  account,
+  sp,
+  range,
+  today,
+}: {
+  ctx: StoreContext;
+  account: PaypalAccountContext;
+  sp: SP;
+  range: ResolvedRange;
+  today: string;
 }) {
   const t = paypalMessages[ctx.lang];
   const c = common[ctx.lang];
@@ -37,11 +88,13 @@ export async function PaypalAccountActivity({
   if (!res.ok) {
     return (
       <Card title={t.accountActivityTitle} action={sandbox} padded={false}>
+        <div className="h-3" />
+        <AccountActivityBar ctx={ctx} account={account} sp={sp} range={range} today={today} />
         <PaypalErrorBanner error={res.error} lang={ctx.lang} />
       </Card>
     );
   }
-  const { rows, truncated, lastRefreshed } = res.data;
+  const { rows, truncated, lastRefreshed, fetchedAt } = res.data;
   const events = pickMany(sp.event, EVENT_GROUPS);
   const filtered = events.length ? rows.filter((r) => events.includes(r.group)) : rows;
   const pages = Math.max(1, Math.ceil(filtered.length / PAYPAL_PAGE_SIZE));
@@ -58,20 +111,26 @@ export async function PaypalAccountActivity({
         {t.accountIntro}
         {account.shared ? ` ${fmt(t.accountStores, { stores: account.stores.map((s) => s.name).join(", ") })}` : ""} {t.accountZone}
       </p>
-      <div className="flex flex-wrap items-center gap-2 border-y border-line p-2">
-        <FilterPill
-          label={t.filterEvent}
-          param="event"
-          options={EVENT_GROUPS.map((g) => ({ value: g, label: t[`ev_${g}`] }))}
-          selected={events}
-          clearLabel={c.clear}
-        />
-        {events.length ? <ClearFilters params={["event"]} label={c.clearAll} /> : null}
-        <span className="ml-auto px-1 text-xs text-subdued">
-          {t.latency}
-          {lastRefreshed ? ` · ${fmt(t.asOf, { time: formatDateTime(lastRefreshed, account.timeZone, ctx.lang) })}` : ""}
-        </span>
-      </div>
+      <AccountActivityBar
+        ctx={ctx}
+        account={account}
+        sp={sp}
+        range={range}
+        today={today}
+        meta={
+          <>
+            <UpdatedAt at={fetchedAt} lang={ctx.lang} timeZone={account.timeZone} />
+            <span aria-hidden>·</span>
+            <InfoTip
+              label={t.aboutData}
+              align="end"
+              trigger={lastRefreshed ? fmt(t.dataAsOf, { time: formatDateTime(lastRefreshed, account.timeZone, ctx.lang) }) : undefined}
+            >
+              {t.latency}
+            </InfoTip>
+          </>
+        }
+      />
       {truncated ? (
         <div className="p-3">
           <Banner tone="warning" title={fmt(t.truncated, { count: formatNumber(MAX_PAYPAL_ROWS, ctx.lang) })} />
@@ -85,7 +144,7 @@ export async function PaypalAccountActivity({
       {pageRows.length ? (
         <AccountTable rows={pageRows} ctx={ctx} timeZone={account.timeZone} owners={owners} />
       ) : events.length ? (
-        <EmptyState title={c.noResults} hint={c.noResultsHint} />
+        <EmptyState title={c.noResults} hint={c.noResultsFiltersHint} />
       ) : (
         <EmptyState title={t.noAccountTxns} hint={t.noAccountTxnsHint} />
       )}
@@ -169,7 +228,7 @@ function AccountTable({
             return (
               <tr
                 key={`${r.id}-${i}`}
-                className={cx("hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
+                className={cx("relative hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
               >
                 <Td className={cx(COL.wide, "text-subdued")}>
                   <TxnWhen iso={r.date} timeZone={timeZone} lang={ctx.lang} />
@@ -187,13 +246,13 @@ function AccountTable({
                     <span className="hidden font-mono text-[11px] text-subdued @min-[58rem]:block" title={t.transactionId}>
                       {r.code} · {r.id}
                     </span>
-                    {/* the hidden Date and "Order · Store" columns */}
+                    {/* the hidden Date and "Order · Store" columns; the order link then stretches over the whole row */}
                     <span className="text-[11px] text-subdued @min-[58rem]:hidden">
                       {when}
                       {owner ? (
                         <>
                           {" · "}
-                          <Link href={orderHref} className="font-medium text-accent hover:underline" title={orderTitle}>
+                          <Link href={orderHref} className={cx("font-medium text-accent hover:underline", stretchedLink)} title={orderTitle}>
                             {owner.order.name}
                           </Link>
                           {` · ${owner.store}`}

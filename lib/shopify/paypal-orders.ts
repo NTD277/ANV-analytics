@@ -36,7 +36,7 @@ export type PaypalOrderTxn = {
 };
 
 /** Orders per page — each carries up to 10 transactions, keeping the requested cost ≈ 25 × 31 < 1000. */
-const ORDERS_PAGE = 25;
+export const ORDERS_PAGE = 25;
 
 const QUERY = /* GraphQL */ `
   query PaypalOrderTransactions($first: Int, $last: Int, $after: String, $before: String, $query: String!) {

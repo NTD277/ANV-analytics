@@ -3,15 +3,27 @@ import { ClearFilters } from "@/components/client/filters";
 import { listQueryString, orderHref } from "@/components/orders/back-link";
 import { formatOrderDate } from "@/components/orders/format";
 import { OrdersPagination } from "@/components/orders/pagination";
-import { channelLabel, enumLabel, FulfillmentBadge, PaymentBadge, ReturnBadge } from "@/components/orders/status";
+import { channelLabel, DisputeBadge, enumLabel, FulfillmentBadge, PaymentBadge, ReturnBadge } from "@/components/orders/status";
 import { DataError } from "@/components/store-gate";
-import { hrefWith } from "@/components/ui/nav";
+import { BadCursor } from "@/components/ui/bad-cursor";
+import { cursorPageHrefs, hrefWith } from "@/components/ui/nav";
 import { Badge, cx, EmptyState, rowClass, Skeleton, SkeletonTable, stretchedLink, Table, Td, Th } from "@/components/ui/primitives";
+import { diffDays, todayInZone } from "@/lib/date-range";
 import { formatMoney, formatNumber } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { ordersMessages, type OrdersMessages } from "@/lib/i18n/messages/orders";
-import { ORDER_FILTER_PARAMS, type ListOrdersArgs, type OrderCount, type OrderRow, type OrdersPage } from "@/lib/shopify/orders";
+import {
+  ORDER_FILTER_PARAMS,
+  ORDERS_PAGE_SIZE,
+  STALE_UNFULFILLED_DAYS,
+  type ListOrdersArgs,
+  type OpenDisputes,
+  type OpenDisputeStatus,
+  type OrderCount,
+  type OrderRow,
+  type OrdersPage,
+} from "@/lib/shopify/orders";
 import type { DataResult } from "@/lib/shopify/result";
 
 type SearchParams = Record<string, string | string[] | undefined>;
@@ -30,13 +42,19 @@ const TABLE = "hidden @3xl:block";
 const CHANNEL_COL = { plain: "hidden @min-[70rem]:table-cell", withTags: "hidden @min-[80rem]:table-cell" };
 const CHANNEL_SUBLINE = { plain: "@min-[70rem]:hidden", withTags: "@min-[80rem]:hidden" };
 
+/** How long the rows wait for the dispute badges once the list is there; after that they render without them. */
+const DISPUTE_FLAGS_WAIT_MS = 1500;
+
 /**
- * Orders index table. `list` and `count` are promises started by the page in parallel (with the
- * metrics strip): the rows render as soon as the list arrives, the count streams into the footer.
+ * Orders index table. `list`, `count` and `disputes` are promises started by the page in parallel (with the
+ * metrics strip): the rows render as soon as the list arrives, the count streams into the footer, and the open
+ * disputes (a separate, tolerant query) add their badges if they are there in time.
  */
 export async function OrdersTable({
   list,
   count,
+  disputes,
+  storeId,
   lang,
   timeZone,
   today,
@@ -47,6 +65,9 @@ export async function OrdersTable({
 }: {
   list: Promise<DataResult<OrdersPage>>;
   count: Promise<DataResult<OrderCount>>;
+  /** Every open dispute of the store (getOpenDisputes); a failure only means no dispute badges. */
+  disputes?: Promise<DataResult<OpenDisputes>>;
+  storeId?: string;
   lang: Locale;
   timeZone: string;
   today: string;
@@ -57,11 +78,18 @@ export async function OrdersTable({
 }) {
   const t = ordersMessages[lang];
   const c = common[lang];
+  const path = `${base}/orders`;
+  const paged = Boolean(args.after || args.before);
 
   const res = await list;
-  if (!res.ok) return <DataError error={res.error} lang={lang} />;
+  if (!res.ok) {
+    // a hand-edited or truncated ?after= / ?before= link: say so in words and offer page 1, not Shopify's raw text
+    if (paged && /cursor/i.test(res.error.message)) return <BadCursor href={hrefWith(path, searchParams, { after: null, before: null })} t={t} />;
+    return <DataError error={res.error} lang={lang} storeId={storeId} />;
+  }
   const page = res.data;
-  const paged = Boolean(args.after || args.before);
+  const flags = disputes ? await within(disputes, DISPUTE_FLAGS_WAIT_MS) : null;
+  const disputeOf = (o: OrderRow): OpenDisputeStatus | undefined => (flags?.ok ? flags.data.byOrder[o.id] : undefined);
 
   if (!page.orders.length && !paged) {
     return filtered ? (
@@ -75,15 +103,20 @@ export async function OrdersTable({
     );
   }
 
-  const path = `${base}/orders`;
   const listQs = listQueryString(searchParams);
   const hasPrev = page.pageInfo.hasPreviousPage || Boolean(args.after);
   const hasNext = page.pageInfo.hasNextPage || Boolean(args.before);
-  const prevHref = hasPrev && page.pageInfo.startCursor ? hrefWith(path, searchParams, { before: page.pageInfo.startCursor, after: null }) : null;
-  const nextHref = hasNext && page.pageInfo.endCursor ? hrefWith(path, searchParams, { after: page.pageInfo.endCursor, before: null }) : null;
+  // the links carry the page number (`p`): the footer says "51–100", and previous from page 2 is the plain list URL
+  const { prevHref, nextHref, page: pageNo } = cursorPageHrefs(path, searchParams, {
+    hasNextPage: hasNext,
+    hasPreviousPage: hasPrev,
+    startCursor: page.pageInfo.startCursor,
+    endCursor: page.pageInfo.endCursor,
+  });
   const customerHidden = !args.withCustomer || page.customerRedacted;
   const itemsLabel = (n: number) => (n === 1 ? t.itemsCountOne : fmt(t.itemsCount, { count: formatNumber(n, lang) }));
   const dateLabel = (o: OrderRow) => formatOrderDate(o.createdAt, timeZone, lang, today, t);
+  const waiting = (o: OrderRow) => waitingDays(o, timeZone, today);
   // A Tags column only when an order on this page has tags: an all-empty column only costs the room the
   // Channel column needs on a 1440px desktop.
   const hasTags = page.orders.some((o) => o.tags.length > 0);
@@ -123,7 +156,9 @@ export async function OrdersTable({
                   {meta.length ? <p className="mt-0.5 text-xs break-words text-subdued">{meta.join(" · ")}</p> : null}
                   <div className="mt-1.5 flex flex-wrap items-center gap-1">
                     <PaymentBadge status={o.financialStatus} t={t} />
+                    <DisputeFlag status={disputeOf(o)} t={t} />
                     <FulfillmentBadge status={o.fulfillmentStatus} t={t} />
+                    <AgeChip days={waiting(o)} t={t} lang={lang} />
                     <ReturnBadge status={o.returnStatus} t={t} />
                     {o.deliveryStatus ? <Badge>{enumLabel(t, "del", o.deliveryStatus)}</Badge> : null}
                     <span className="ml-1 text-xs text-subdued tnum">{itemsLabel(o.itemCount)}</span>
@@ -170,6 +205,11 @@ export async function OrdersTable({
                       <time dateTime={o.createdAt} className="block">
                         {dateLabel(o)}
                       </time>
+                      {waiting(o) != null ? (
+                        <span className="mt-0.5 block">
+                          <AgeChip days={waiting(o)} t={t} lang={lang} />
+                        </span>
+                      ) : null}
                       {/* the Channel column's value while that column is hidden (wraps rather than truncates: the
                           row's stretched link covers any title tooltip) */}
                       {channel ? <span className={cx("block max-w-36 text-xs whitespace-normal", channelSubline)}>{channel}</span> : null}
@@ -186,7 +226,10 @@ export async function OrdersTable({
                       {formatMoney(o.total.amount, o.total.currencyCode, lang)}
                     </Td>
                     <Td>
-                      <PaymentBadge status={o.financialStatus} t={t} />
+                      <span className="flex flex-col items-start gap-0.5">
+                        <PaymentBadge status={o.financialStatus} t={t} />
+                        <DisputeFlag status={disputeOf(o)} t={t} />
+                      </span>
                     </Td>
                     <Td>
                       <span className="inline-flex items-center gap-1">
@@ -223,8 +266,59 @@ export async function OrdersTable({
         </div>
       </div>
       {!page.orders.length ? <EmptyState title={c.noResults} /> : null}
-      <OrdersPagination prevHref={prevHref} nextHref={nextHref} prevLabel={c.previous} nextLabel={c.next} count={count} lang={lang} />
+      <OrdersPagination
+        prevHref={prevHref}
+        nextHref={nextHref}
+        prevLabel={c.previous}
+        nextLabel={c.next}
+        count={count}
+        lang={lang}
+        page={pageNo}
+        pageSize={ORDERS_PAGE_SIZE}
+        rows={page.orders.length}
+      />
     </>
+  );
+}
+
+/** A side result that may come late: itself when it settles within `ms`, else null (the caller renders without it). */
+async function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function DisputeFlag({ status, t }: { status: OpenDisputeStatus | undefined; t: OrdersMessages }) {
+  return status ? <DisputeBadge status={status} t={t} /> : null;
+}
+
+/** Fulfillment statuses of an order still waiting to ship (what the Unfulfilled tab lists; on hold included). */
+const AWAITING_FULFILLMENT = new Set(["UNFULFILLED", "PARTIALLY_FULFILLED", "ON_HOLD"]);
+
+/**
+ * Shop-local calendar days a paid, open order has been waiting for fulfillment (null when it isn't waiting, or was
+ * placed today). Same rule as getStaleUnfulfilled, the Unfulfilled tab's banner.
+ */
+function waitingDays(o: OrderRow, timeZone: string, today: string): number | null {
+  if (o.cancelledAt || o.closed || o.financialStatus !== "PAID" || !AWAITING_FULFILLMENT.has(o.fulfillmentStatus)) return null;
+  const days = diffDays(todayInZone(timeZone, new Date(o.createdAt)), today);
+  return days >= 1 ? days : null;
+}
+
+/** "12 ngày" for a paid order that hasn't shipped: grey, amber from STALE_UNFULFILLED_DAYS days, red from a week. */
+function AgeChip({ days, t, lang }: { days: number | null; t: OrdersMessages; lang: Locale }) {
+  if (days == null) return null;
+  return (
+    <Badge tone={days >= 7 ? "critical" : days >= STALE_UNFULFILLED_DAYS ? "warning" : "neutral"}>
+      {days === 1 ? t.ageDaysOne : fmt(t.ageDays, { count: formatNumber(days, lang) })}
+      <span className="sr-only"> {t.ageUnfulfilled}</span>
+    </Badge>
   );
 }
 

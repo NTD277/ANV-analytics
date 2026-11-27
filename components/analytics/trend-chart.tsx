@@ -88,7 +88,7 @@ export function TrendChart({
   return (
     <figure className="m-0" role="group" aria-label={ariaLabel}>
       <div className="flex" style={{ height }}>
-        <div className="relative w-14 shrink-0 text-[11px] text-faint tnum" aria-hidden>
+        <div className="relative w-14 shrink-0 text-[11px] text-subdued tnum" aria-hidden>
           {ticks.map((t) => (
             <span key={t} className="absolute right-2 -translate-y-1/2 whitespace-nowrap" style={{ top: `${(y(t) / H) * 100}%` }}>
               {formatTick(t)}
@@ -118,7 +118,7 @@ export function TrendChart({
           <ChartHover points={hover} />
         </div>
       </div>
-      <div className="relative ml-14 h-5 text-[11px] text-faint" aria-hidden>
+      <div className="relative ml-14 h-5 text-[11px] text-subdued" aria-hidden>
         {labelIdx.map((i) => (
           <span
             key={i}

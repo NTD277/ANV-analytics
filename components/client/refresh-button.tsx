@@ -9,7 +9,7 @@ import { buttonClass, cx, iconOnlyBelowSm, labelBelowSm } from "@/components/ui/
  * Expires the store's cached Shopify data (updateTag) and re-renders the page in the same round-trip.
  * If the action fails (typically an expired session → 401 from proxy.ts), reload instead of throwing
  * into the error boundary: the reload lands on /login?next=<this page>, or simply re-renders.
- * Same look as the header's other buttons; icon-only on phones.
+ * Same look as the header's other buttons; icon-only when the content column is narrow (see iconOnlyBelowSm).
  */
 export function RefreshButton({ storeId, label, pendingLabel }: { storeId?: string; label: string; pendingLabel: string }) {
   const [pending, start] = useTransition();

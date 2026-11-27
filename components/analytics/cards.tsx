@@ -1,9 +1,11 @@
 import { Sparkline } from "@/components/charts/bars";
-import { errorMessage } from "@/components/store-gate";
-import { Banner, cx } from "@/components/ui/primitives";
-import { formatPercent } from "@/lib/format";
+import { UpdatedAt } from "@/components/client/updated-at";
+import { canRetry, errorMessage, RetryFailed, StatusRemedy } from "@/components/store-gate";
+import { Badge, Banner, cx } from "@/components/ui/primitives";
+import { formatCalendarDate, formatNumber, formatPercent } from "@/lib/format";
 import { fmt } from "@/lib/i18n/config";
 import { analyticsMessages } from "@/lib/i18n/messages/analytics";
+import { addDays } from "@/lib/date-range";
 import {
   getAttributedSales,
   getFulfillmentSeries,
@@ -23,13 +25,14 @@ import {
   type QlRangeArgs,
   type SeriesData,
 } from "@/lib/shopify/analytics";
+import { failureCacheKind } from "@/lib/shopify/error-codes";
+import { DISPUTE_RATE_AMBER, DISPUTE_RATE_RED, disputeRateTone, loadStoreAttention, type StoreAttention } from "@/lib/shopify/overview";
 import type { DataResult } from "@/lib/shopify/result";
 import {
   brandName,
   bucketAxisLabel,
   bucketTooltipLabel,
   deviceLabel,
-  formatClock,
   formatTick,
   formatValue,
   sourceLabel,
@@ -37,7 +40,7 @@ import {
   type ValueKind,
 } from "./format";
 import { TrendChart, type TrendSeries } from "./trend-chart";
-import { AnalyticsCard, BarsLegend, CardError, Change, EmptyCardBody, KPI_TILE, MetricTitle, RankedBars, type RankedRow } from "./ui";
+import { AnalyticsCard, BarsLegend, CardError, Change, EmptyCardBody, KPI_ROW, KPI_TILE, MetricTitle, RankedBars, type RankedRow } from "./ui";
 
 /**
  * Analytics cards — async server components, each awaiting ONE cached ShopifyQL function and wrapped
@@ -125,10 +128,10 @@ async function SeriesCard({
   info: string;
 }) {
   const res = await attempt(load);
-  if (!res.ok) return <CardError title={title} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={title} info={info} error={res.error} lang={env.lang} />;
   const m = res.data.metrics[metric];
   return (
-    <AnalyticsCard
+    <AnalyticsCard lang={env.lang}
       title={title}
       info={info}
       headline={formatValue(kind, m.total, env)}
@@ -141,10 +144,70 @@ async function SeriesCard({
 
 /* ------------------------------------------------------------------ header bits */
 
+/**
+ * "Làm mới lần cuối: 3 phút trước", from when the sales series was fetched from Shopify (its cache fill), not the
+ * render clock; a tap shows the absolute time and the store's zone.
+ */
 export async function LastRefreshed({ env, qr }: CardProps) {
   const res = await attempt(getSalesSeries(env.storeId, qr));
   if (!res.ok) return null;
-  return <span className="text-xs">{fmt(analyticsMessages[env.lang].lastRefreshed, { time: formatClock(res.data.fetchedAt, env, env.today) })}</span>;
+  return (
+    <span className="text-xs">
+      <UpdatedAt at={res.data.fetchedAt} lang={env.lang} timeZone={env.timeZone} template={analyticsMessages[env.lang].lastRefreshed} />
+    </span>
+  );
+}
+
+/**
+ * Every loader of the page, in page order: the three series behind the KPI tiles first, then the cards top to
+ * bottom. Same React.cache'd promises the cards await, so nothing is fetched twice. The order matters: this
+ * component renders above the cards, so its calls are the ones that line up in the store's ShopifyQL queue.
+ */
+function allLoads(env: AnalyticsEnv, qr: QlRangeArgs): Promise<DataResult<unknown>>[] {
+  const id = env.storeId;
+  return [
+    getSalesSeries(id, qr),
+    getFulfillmentSeries(id, qr),
+    getSessionsSeries(id, qr),
+    getSalesBreakdown(id, qr),
+    getSalesByChannel(id, qr),
+    getSalesBySocialReferrer(id, qr),
+    getSalesByProduct(id, qr),
+    getAttributedSales(id, qr),
+    getSessionsByDevice(id, qr),
+    getSessionsByCountry(id, qr),
+    getSessionsByReferrer(id, qr),
+    getSessionsByLandingPage(id, qr),
+  ].map((p) => attempt<unknown>(p));
+}
+
+/**
+ * One notice for all the cards that failed (they only show "—" and the reason), with the way out: "Try again" when
+ * waiting can help — after a throttle it waits out the 5 s the failure stays cached, then reloads only the missing
+ * cards; other transient failures expire the store's cache first — or the Connect / Shopify admin link when it can't.
+ * Renders once every query has settled, so it never shows for a card that is merely slow.
+ */
+export async function AnalyticsLoadNotice({ env, qr, domain }: CardProps & { domain: string }) {
+  const t = analyticsMessages[env.lang];
+  const results = await Promise.all(allLoads(env, qr));
+  const failed = results.flatMap((r) => (r.ok ? [] : [r.error]));
+  if (!failed.length) return null;
+  const retryable = failed.filter((e) => canRetry(e));
+  const throttledOnly = failed.every((e) => failureCacheKind(e.code) === "throttled");
+  // a non-throttled failure stays cached 30 s: retry with it so the button expires the store's cache first
+  const retryWith = retryable.find((e) => failureCacheKind(e.code) !== "throttled") ?? retryable[0];
+  return (
+    <Banner tone="warning" title={throttledOnly ? t.loadThrottledTitle : t.loadFailedTitle}>
+      <p>{throttledOnly ? t.loadThrottledBody : t.loadFailedBody}</p>
+      {retryWith ? (
+        <div className="mt-2">
+          <RetryFailed error={retryWith} lang={env.lang} storeId={env.storeId} />
+        </div>
+      ) : (
+        <StatusRemedy lang={env.lang} code={failed[0].code} storeId={env.storeId} domain={domain} className="mt-2" />
+      )}
+    </Banner>
+  );
 }
 
 /** ShopifyQL parseWarnings (e.g. the sessions migration notice), deduped, as info banners. */
@@ -189,19 +252,33 @@ export async function KpiTile({ env, qr, metric }: CardProps & { metric: KpiMetr
   const load = spec.source === "sales" ? getSalesSeries : spec.source === "sessions" ? getSessionsSeries : getFulfillmentSeries;
   const res = await attempt(load(env.storeId, qr));
   const m = res.ok ? res.data.metrics[metric] : null;
-  // Three rows (title / value / sparkline) on the KPI grid's subgrid (see KPI_TILE), so a title that wraps
-  // or a delta that drops under its value in one tile keeps the other tiles in that row lined up: every
-  // value starts at the top of the shared value row (one baseline), every sparkline ends at its bottom.
+  // Three rows (title / value / sparkline) on the KPI grid's subgrid (see KPI_TILE), so a title that wraps in
+  // one tile keeps the other tiles in that row lined up: every value starts at the top of the shared value row
+  // (one baseline), every sparkline ends at its bottom. The change always has its own line under the value: inline,
+  // it wrapped under a long value ("240.259,86 US$") in one tile only, and that tile's sparkline then sat lower.
   return (
     <div className={KPI_TILE}>
-      <MetricTitle info={t[`${spec.label}Info`]}>
+      <MetricTitle info={t[`${spec.label}Info`]} lang={env.lang}>
         {t[spec.label]}
       </MetricTitle>
       {m ? (
         <>
-          <div className="flex flex-wrap items-center gap-x-2">
+          <div className="flex min-w-0 flex-col items-start">
             <span className="text-lg leading-7 font-semibold text-ink tnum">{formatValue(spec.kind, m.total, env)}</span>
-            <Change change={m.change} value={m.total} previous={m.comparisonTotal} lang={env.lang} hidden={!env.compareLabel} />
+            <Change
+              change={m.change}
+              value={m.total}
+              previous={m.comparisonTotal}
+              lang={env.lang}
+              hidden={!env.compareLabel}
+              detail={
+                <>
+                  {fmt(t.previousValue, { value: formatValue(spec.kind, m.comparisonTotal, env) })}
+                  <br />
+                  <span className="text-subdued">{env.compareLabel}</span>
+                </>
+              }
+            />
           </div>
           <div className="self-end pt-1">
             <Sparkline values={m.values.map((v) => v ?? 0)} comparison={m.comparison?.map((v) => v ?? 0)} width={140} height={36} />
@@ -211,6 +288,61 @@ export async function KpiTile({ env, qr, metric }: CardProps & { metric: KpiMetr
         <>
           <span className="text-lg leading-7 font-semibold text-faint">—</span>
           <p className="line-clamp-2 text-xs text-negative">{res.ok ? t.noData : errorMessage(res.error, env.lang)}</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "Tỷ lệ tranh chấp 90 ngày": orders with a chargeback (any status) / all orders, created in the last `days` days (60
+ * without read_all_orders, see disputeRateDays). Amber from DISPUTE_RATE_AMBER, red from DISPUTE_RATE_RED — the ratio
+ * card networks and Shopify Payments act on, which a count of open disputes hides. It reads home's "Cần xử lý" counts
+ * (loadStoreAttention): one request and one cache entry for both pages, so they never show different rates. A
+ * full-width row under the tiles (KPI_ROW): it has its own fixed window instead of the page's date range, and a 7th
+ * tile would leave holes in the 2 / 3 / 6-column grid. Its own Suspense; a failure only empties this row.
+ */
+export async function DisputeRateTile({ env, days }: { env: AnalyticsEnv; days: number }) {
+  const t = analyticsMessages[env.lang];
+  // null = store not ready, which never gets here (the page shows StoreNotReady instead): render nothing then
+  const res = await attempt(loadStoreAttention(env.storeId).then((r): DataResult<StoreAttention | null> => r ?? { ok: true, data: null }));
+  if (res.ok && !res.data) return null;
+  const d = res.ok ? res.data : null;
+  const rateDays = d?.rateDays ?? days;
+  const title = fmt(t.disputeRate, { days: rateDays });
+  const info = fmt(t.disputeRateInfo, {
+    days: rateDays,
+    warn: formatPercent(DISPUTE_RATE_AMBER, env.lang, 1),
+    high: formatPercent(DISPUTE_RATE_RED, env.lang, 0),
+  });
+  const rate = d?.disputeRate ?? null;
+  const tone = disputeRateTone(rate);
+  return (
+    <div className={KPI_ROW}>
+      <MetricTitle info={info} lang={env.lang}>
+        {title}
+      </MetricTitle>
+      {d && rate != null ? (
+        <>
+          <span className="text-lg leading-7 font-semibold text-ink tnum">{formatPercent(rate, env.lang, 2)}</span>
+          {tone ? <Badge tone={tone}>{tone === "critical" ? t.disputeHigh : t.disputeWatch}</Badge> : null}
+          <span className="text-xs text-subdued tnum">
+            {fmt(t.disputeCounts, {
+              disputed: formatNumber(d.disputed, env.lang),
+              total: formatNumber(d.recentOrders, env.lang),
+              // the window's first day, as getStoreAttention counts it (created on or after its start)
+              since: formatCalendarDate(addDays(env.today, -d.rateDays), env.lang),
+            })}
+          </span>
+        </>
+      ) : (
+        <>
+          <span aria-hidden className="text-lg leading-7 font-semibold text-faint">
+            —
+          </span>
+          <span className={cx("text-xs", res.ok ? "text-subdued" : "text-negative")}>
+            {res.ok ? fmt(t.disputeNoOrders, { days: rateDays }) : errorMessage(res.error, env.lang)}
+          </span>
         </>
       )}
     </div>
@@ -244,13 +376,13 @@ const BREAKDOWN_ROWS = [
 export async function SalesBreakdownCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSalesBreakdown(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.totalSalesBreakdown} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.totalSalesBreakdown} info={t.breakdownInfo} error={res.error} lang={env.lang} />;
   const d = res.data;
   // Shopify shows discounts and returns as negative amounts whatever sign the API uses.
   const shown = (v: number | null | undefined, negative: boolean) => (v == null ? null : negative && v !== 0 ? -Math.abs(v) : v);
   const withCompare = Boolean(d.comparison && env.compareLabel);
   return (
-    <AnalyticsCard title={t.totalSalesBreakdown} info={t.breakdownInfo}>
+    <AnalyticsCard lang={env.lang} title={t.totalSalesBreakdown} info={t.breakdownInfo}>
       <div className="@container relative -mx-4 overflow-x-auto">
         <table className="w-full border-collapse text-[13px]">
           <caption className="sr-only">{`${t.totalSalesBreakdown}, ${env.rangeLabel}`}</caption>
@@ -273,7 +405,7 @@ export async function SalesBreakdownCard({ env, qr }: CardProps) {
                 <RangeHeading label={env.rangeLabel} />
                 {withCompare ? (
                   // Visual key for the muted second line in the cells below (they carry their own sr text).
-                  <span aria-hidden className="block font-normal whitespace-nowrap text-faint @md:hidden" title={env.compareLabel ?? undefined}>
+                  <span aria-hidden className="block font-normal whitespace-nowrap text-subdued @md:hidden">
                     {t.comparisonColumn}
                   </span>
                 ) : null}
@@ -388,7 +520,7 @@ function rankedRows(
 export async function SalesByChannelCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSalesByChannel(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.salesByChannel} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.salesByChannel} info={t.channelInfo} error={res.error} lang={env.lang} />;
   const rows = rankedRows(res.data, env, {
     dim: "sales_channel",
     metric: "total_sales",
@@ -397,7 +529,7 @@ export async function SalesByChannelCard({ env, qr }: CardProps) {
     sublabel: (r) => fmt(t.ordersCount, { count: formatValue("number", r.values.orders, env) }),
   });
   return (
-    <AnalyticsCard title={t.salesByChannel} info={t.channelInfo}>
+    <AnalyticsCard lang={env.lang} title={t.salesByChannel} info={t.channelInfo}>
       <RankedBars rows={rows} emptyLabel={t.noData} />
       {rows.length ? <BarsLegend current={env.rangeLabel} comparison={env.compareLabel} /> : null}
     </AnalyticsCard>
@@ -407,7 +539,7 @@ export async function SalesByChannelCard({ env, qr }: CardProps) {
 export async function SalesByProductCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSalesByProduct(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.salesByProduct} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.salesByProduct} info={t.productInfo} error={res.error} lang={env.lang} />;
   // A null product_title (not the TOP-N remainder) is the part of total sales not tied to a product:
   // on the real store = shipping charges (+ shipping refunds), quantity 0 — label it as such, not "(none)".
   const rows = rankedRows(res.data, env, {
@@ -418,7 +550,7 @@ export async function SalesByProductCard({ env, qr }: CardProps) {
     sublabel: (r) => (r.dims.product_title ? undefined : t.noProductInfo),
   });
   return (
-    <AnalyticsCard title={t.salesByProduct} info={t.productInfo}>
+    <AnalyticsCard lang={env.lang} title={t.salesByProduct} info={t.productInfo}>
       <RankedBars rows={rows} emptyLabel={t.noData} />
       {rows.length ? <BarsLegend current={env.rangeLabel} comparison={env.compareLabel} /> : null}
     </AnalyticsCard>
@@ -428,7 +560,7 @@ export async function SalesByProductCard({ env, qr }: CardProps) {
 export async function CustomersCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSalesSeries(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.customersOverTime} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.customersOverTime} info={t.customersInfo} error={res.error} lang={env.lang} />;
   const d = res.data;
   const g = { ...env, granularity: d.granularity };
   const titles = d.buckets.map((b) => bucketTooltipLabel(b, g));
@@ -451,7 +583,7 @@ export async function CustomersCard({ env, qr }: CardProps) {
     </div>
   );
   return (
-    <AnalyticsCard
+    <AnalyticsCard lang={env.lang}
       title={t.customersOverTime}
       info={t.customersInfo}
       headline={formatValue("number", d.metrics.customers.total, env)}
@@ -485,7 +617,7 @@ export async function CustomersCard({ env, qr }: CardProps) {
 export async function SalesBySocialCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSalesBySocialReferrer(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.salesBySocial} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.salesBySocial} info={t.socialSalesInfo} error={res.error} lang={env.lang} />;
   const rows = rankedRows(res.data, env, {
     dim: "order_referrer_name",
     metric: "total_sales",
@@ -494,7 +626,7 @@ export async function SalesBySocialCard({ env, qr }: CardProps) {
     sublabel: (r) => fmt(t.ordersCount, { count: formatValue("number", r.values.orders, env) }),
   });
   return (
-    <AnalyticsCard
+    <AnalyticsCard lang={env.lang}
       title={t.salesBySocial}
       info={t.socialSalesInfo}
       headline={res.data.totals ? formatValue("money", res.data.totals.total_sales, env) : undefined}
@@ -517,16 +649,19 @@ export async function SalesBySocialCard({ env, qr }: CardProps) {
 export async function AttributedSalesCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getAttributedSales(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.salesAttributed} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.salesAttributed} info={t.attributionInfo} error={res.error} lang={env.lang} />;
   const rows = res.data.rows;
   const N = "net_sales__last_non_direct_click";
   const S = "total_sales__last_non_direct_click";
   const O = "orders__last_non_direct_click";
   const total = rows.reduce((s, r) => s + (r.values[S] ?? 0), 0);
   return (
-    <AnalyticsCard title={t.salesAttributed} info={t.attributionInfo} headline={formatValue("money", total, env)} aside={t.lastNonDirectClick}>
+    <AnalyticsCard lang={env.lang} title={t.salesAttributed} info={t.attributionInfo} headline={formatValue("money", total, env)} aside={t.lastNonDirectClick}>
       {rows.length ? (
-        <div className="relative -mx-4 overflow-x-auto">
+        // Four columns need ~420px. Below the card's own @md (28rem: phones, and the narrow 2-column rows next to
+        // the sidebar) "Net sales" and "Orders" are hidden and the order count moves under the channel name, like
+        // the sales-by-channel card ("Online Store 4.212 đơn hàng"), so no column sits past the card edge unseen.
+        <div className="@container relative -mx-4 overflow-x-auto">
           <table className="w-full border-collapse text-[13px]">
             <caption className="sr-only">{`${t.salesAttributed}, ${env.rangeLabel}`}</caption>
             <thead>
@@ -534,26 +669,29 @@ export async function AttributedSalesCard({ env, qr }: CardProps) {
                 <th scope="col" className="px-4 pb-2 text-left font-medium">
                   {t.channel}
                 </th>
-                <th scope="col" className="px-2 pb-2 text-right font-medium">
+                <th scope="col" className="px-2 pb-2 text-right font-medium @max-md:hidden">
                   {t.netSales}
                 </th>
-                <th scope="col" className="px-2 pb-2 text-right font-medium">
+                <th scope="col" className="pr-2 pb-2 pl-2 text-right font-medium @max-md:pr-4">
                   {t.totalSales}
                 </th>
-                <th scope="col" className="px-4 pb-2 text-right font-medium">
+                <th scope="col" className="px-4 pb-2 text-right font-medium @max-md:hidden">
                   {t.orders}
                 </th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r, i) => (
-                <tr key={`${i}-${r.dims.referring_channel ?? ""}`} className="border-t border-line">
+                <tr key={`${i}-${r.dims.referring_channel ?? ""}`} className="border-t border-line align-top">
                   <th scope="row" className="px-4 py-2 text-left font-normal text-ink">
                     {r.other ? t.other : sourceLabel(r.dims.referring_channel, env.lang)}
+                    <span className="block text-xs text-subdued tnum @md:hidden">
+                      {fmt(t.ordersCount, { count: formatValue("number", r.values[O], env) })}
+                    </span>
                   </th>
-                  <td className="px-2 py-2 text-right whitespace-nowrap tnum">{formatValue("money", r.values[N], env)}</td>
-                  <td className="px-2 py-2 text-right whitespace-nowrap tnum">{formatValue("money", r.values[S], env)}</td>
-                  <td className="px-4 py-2 text-right tnum">{formatValue("number", r.values[O], env)}</td>
+                  <td className="px-2 py-2 text-right whitespace-nowrap tnum @max-md:hidden">{formatValue("money", r.values[N], env)}</td>
+                  <td className="py-2 pr-2 pl-2 text-right whitespace-nowrap tnum @max-md:pr-4">{formatValue("money", r.values[S], env)}</td>
+                  <td className="px-4 py-2 text-right tnum @max-md:hidden">{formatValue("number", r.values[O], env)}</td>
                 </tr>
               ))}
             </tbody>
@@ -583,7 +721,7 @@ export function ConversionOverTimeCard({ env, qr }: CardProps) {
 export async function ConversionBreakdownCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSessionsSeries(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.conversionBreakdown} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.conversionBreakdown} info={t.conversionBreakdownInfo} error={res.error} lang={env.lang} />;
   const m = res.data.metrics;
   const sessions = m.sessions.total;
   const prevSessions = m.sessions.comparisonTotal;
@@ -600,7 +738,7 @@ export async function ConversionBreakdownCard({ env, qr }: CardProps) {
   });
   const maxRate = Math.max(1e-9, ...steps.map((s) => s.rate ?? 0));
   return (
-    <AnalyticsCard
+    <AnalyticsCard lang={env.lang}
       title={t.conversionBreakdown}
       info={t.conversionBreakdownInfo}
       headline={formatValue("percent", m.conversion_rate.total, env)}
@@ -656,7 +794,7 @@ export async function ConversionBreakdownCard({ env, qr }: CardProps) {
 export async function SessionsByDeviceCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSessionsByDevice(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.sessionsByDevice} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.sessionsByDevice} info={t.deviceInfo} error={res.error} lang={env.lang} />;
   const rows = rankedRows(res.data, env, {
     dim: "session_device_type",
     metric: "sessions",
@@ -665,7 +803,7 @@ export async function SessionsByDeviceCard({ env, qr }: CardProps) {
     share: true,
   });
   return (
-    <AnalyticsCard title={t.sessionsByDevice} info={t.deviceInfo}>
+    <AnalyticsCard lang={env.lang} title={t.sessionsByDevice} info={t.deviceInfo}>
       <RankedBars rows={rows} emptyLabel={t.noData} />
       {rows.length ? <BarsLegend current={env.rangeLabel} comparison={env.compareLabel} /> : null}
     </AnalyticsCard>
@@ -675,7 +813,7 @@ export async function SessionsByDeviceCard({ env, qr }: CardProps) {
 export async function SessionsByLocationCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSessionsByCountry(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.sessionsByLocation} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.sessionsByLocation} info={t.locationInfo} error={res.error} lang={env.lang} />;
   const rows = rankedRows(res.data, env, {
     dim: "session_country",
     metric: "sessions",
@@ -684,7 +822,7 @@ export async function SessionsByLocationCard({ env, qr }: CardProps) {
     share: true,
   });
   return (
-    <AnalyticsCard title={t.sessionsByLocation} info={t.locationInfo}>
+    <AnalyticsCard lang={env.lang} title={t.sessionsByLocation} info={t.locationInfo}>
       <RankedBars rows={rows} emptyLabel={t.noData} />
       {rows.length ? <BarsLegend current={env.rangeLabel} comparison={env.compareLabel} /> : null}
     </AnalyticsCard>
@@ -694,7 +832,7 @@ export async function SessionsByLocationCard({ env, qr }: CardProps) {
 export async function SessionsByReferrerCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSessionsByReferrer(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.sessionsByReferrer} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.sessionsByReferrer} info={t.referrerInfo} error={res.error} lang={env.lang} />;
   const rows = rankedRows(res.data, env, {
     dim: "referrer_name",
     metric: "sessions",
@@ -703,7 +841,7 @@ export async function SessionsByReferrerCard({ env, qr }: CardProps) {
     sublabel: (r) => (r.dims.referrer_name ? sourceLabel(r.dims.referrer_source, env.lang) : undefined),
   });
   return (
-    <AnalyticsCard title={t.sessionsByReferrer} info={t.referrerInfo}>
+    <AnalyticsCard lang={env.lang} title={t.sessionsByReferrer} info={t.referrerInfo}>
       <RankedBars rows={rows} emptyLabel={t.noData} />
       {rows.length ? <BarsLegend current={env.rangeLabel} comparison={env.compareLabel} /> : null}
     </AnalyticsCard>
@@ -713,12 +851,15 @@ export async function SessionsByReferrerCard({ env, qr }: CardProps) {
 export async function SessionsByLandingPageCard({ env, qr }: CardProps) {
   const t = analyticsMessages[env.lang];
   const res = await attempt(getSessionsByLandingPage(env.storeId, qr));
-  if (!res.ok) return <CardError title={t.sessionsByLanding} error={res.error} lang={env.lang} />;
+  if (!res.ok) return <CardError title={t.sessionsByLanding} info={t.landingInfo} error={res.error} lang={env.lang} />;
   const rows = [...res.data.rows.filter((r) => !r.other), ...res.data.rows.filter((r) => r.other)];
   const total = rows.reduce((s, r) => s + (r.values.sessions ?? 0), 0);
   return (
-    <AnalyticsCard title={t.sessionsByLanding} info={t.landingInfo} headline={formatValue("number", total, env)}>
+    <AnalyticsCard lang={env.lang} title={t.sessionsByLanding} info={t.landingInfo} headline={formatValue("number", total, env)}>
       {rows.length ? (
+        // From sm the numeric columns are w-px (as narrow as their content), so all spare width goes to the path, which
+        // only truncates when it really doesn't fit; auto layout spread it over the numbers instead (paths cut at
+        // ~245px in a 1,150px card). Phones keep auto widths so the headers may wrap instead of squeezing the path.
         <div className="relative -mx-4 overflow-x-auto">
           <table className="w-full border-collapse text-[13px]">
             <caption className="sr-only">{`${t.sessionsByLanding}, ${env.rangeLabel}`}</caption>
@@ -727,13 +868,13 @@ export async function SessionsByLandingPageCard({ env, qr }: CardProps) {
                 <th scope="col" className="px-4 pb-2 text-left font-medium">
                   {t.landingPage}
                 </th>
-                <th scope="col" className="px-2 pb-2 text-right font-medium">
+                <th scope="col" className="px-2 pb-2 text-right font-medium sm:w-px sm:whitespace-nowrap">
                   {t.sessions}
                 </th>
-                <th scope="col" className="hidden px-2 pb-2 text-right font-medium sm:table-cell">
+                <th scope="col" className="hidden px-2 pb-2 text-right font-medium sm:table-cell sm:w-px sm:whitespace-nowrap">
                   {t.share}
                 </th>
-                <th scope="col" className="px-4 pb-2 text-right font-medium">
+                <th scope="col" className="px-4 pb-2 text-right font-medium sm:w-px sm:whitespace-nowrap">
                   {t.conversionRate}
                 </th>
               </tr>
@@ -752,15 +893,15 @@ export async function SessionsByLandingPageCard({ env, qr }: CardProps) {
                         {r.other ? t.other : (path ?? t.none)}
                       </span>
                     </th>
-                    <td className="px-2 py-2 text-right whitespace-nowrap tnum">
+                    <td className="px-2 py-2 text-right whitespace-nowrap tnum sm:w-px">
                       <span className="mr-1.5 text-xs text-subdued sm:hidden">
                         <span className="sr-only">{`${t.share}: `}</span>
                         {share}
                       </span>
                       {formatValue("number", v, env)}
                     </td>
-                    <td className="hidden px-2 py-2 text-right text-subdued tnum sm:table-cell">{share}</td>
-                    <td className="px-4 py-2 text-right tnum">{formatValue("percent", r.values.conversion_rate, env)}</td>
+                    <td className="hidden px-2 py-2 text-right whitespace-nowrap text-subdued tnum sm:table-cell sm:w-px">{share}</td>
+                    <td className="px-4 py-2 text-right whitespace-nowrap tnum sm:w-px">{formatValue("percent", r.values.conversion_rate, env)}</td>
                   </tr>
                 );
               })}

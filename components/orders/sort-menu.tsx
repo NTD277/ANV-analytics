@@ -1,6 +1,6 @@
 "use client";
 
-import { Popover } from "@/components/client/filters";
+import { Popover, radioGroupKeys } from "@/components/client/filters";
 import { useUrlState } from "@/components/client/url-state";
 import { IconArrowDown, IconArrowUp, IconCheck, IconSort } from "@/components/ui/icons";
 
@@ -15,16 +15,20 @@ export type SortFieldOption = {
 };
 
 /**
- * Shopify admin sort popover: "Sort by" radio list + two direction buttons.
- * Writes `?sort=<field>&dir=asc|desc` (pagination cursors are reset by useUrlState).
+ * Shopify admin sort popover: "Sort by" radio group of fields + a radio group of the two directions (arrow keys move
+ * within a group). Writes `?sort=<field>&dir=asc|desc` (pagination cursors are reset by useUrlState), replacing the
+ * history entry: a re-sort isn't worth a Back step.
  */
 export function OrderSortMenu({
   label,
+  dirLabel,
   fields,
   value,
   dir: committedDir,
 }: {
   label: string;
+  /** Accessible name of the direction group ("Chiều sắp xếp"). */
+  dirLabel?: string;
   fields: SortFieldOption[];
   value: string;
   dir: "asc" | "desc";
@@ -57,37 +61,46 @@ export function OrderSortMenu({
       )}
     >
       {(close) => (
-        <div className="flex flex-col" role="group" aria-label={label}>
-          <p className="px-2 pt-1 pb-1.5 text-xs font-medium text-subdued">{label}</p>
-          {fields.map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              role="menuitemradio"
-              aria-checked={f.value === current.value}
-              onClick={() => {
-                if (f.value !== current.value) setParams({ sort: f.value, dir: f.defaultDir });
-                close();
-              }}
-              className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-surface-hover"
-            >
-              <span
-                className={`grid size-4 shrink-0 place-items-center rounded-full border ${
-                  f.value === current.value ? "border-[5px] border-primary" : "border-line-strong"
-                }`}
-              />
-              {f.label}
-            </button>
-          ))}
-          <div className="mt-1 flex flex-col gap-0.5 border-t border-line pt-1">
+        <div className="flex flex-col">
+          <div className="flex flex-col" role="radiogroup" aria-label={label} onKeyDown={radioGroupKeys}>
+            <p aria-hidden className="px-2 pt-1 pb-1.5 text-xs font-medium text-subdued">
+              {label}
+            </p>
+            {fields.map((f) => (
+              <button
+                key={f.value}
+                type="button"
+                role="radio"
+                aria-checked={f.value === current.value}
+                onClick={() => {
+                  if (f.value !== current.value) setParams({ sort: f.value, dir: f.defaultDir }, { replace: true });
+                  close();
+                }}
+                className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-surface-hover"
+              >
+                <span
+                  className={`grid size-4 shrink-0 place-items-center rounded-full border ${
+                    f.value === current.value ? "border-[5px] border-primary" : "border-input-border"
+                  }`}
+                />
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <div
+            className="mt-1 flex flex-col gap-0.5 border-t border-line pt-1"
+            role="radiogroup"
+            aria-label={dirLabel ?? label}
+            onKeyDown={radioGroupKeys}
+          >
             {(["asc", "desc"] as const).map((d) => (
               <button
                 key={d}
                 type="button"
-                role="menuitemradio"
+                role="radio"
                 aria-checked={dir === d}
                 onClick={() => {
-                  if (d !== dir) setParams({ sort: current.value, dir: d });
+                  if (d !== dir) setParams({ sort: current.value, dir: d }, { replace: true });
                   close();
                 }}
                 className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-surface-hover ${

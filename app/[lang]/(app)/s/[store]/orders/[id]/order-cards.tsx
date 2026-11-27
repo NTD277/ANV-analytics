@@ -1,13 +1,13 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { gatewayLabel } from "@/components/orders/format";
-import { channelLabel, enumLabel, PaymentBadge, RiskBadge, TransactionStatusBadge } from "@/components/orders/status";
+import { channelLabel, DisputeBadge, enumLabel, PaymentBadge, RiskBadge, TransactionStatusBadge } from "@/components/orders/status";
 import { IconExternal, IconOrders } from "@/components/ui/icons";
-import { Badge, Card, cx, Table, Td, Th } from "@/components/ui/primitives";
+import { Badge, Card, cx, LinkButton, Table, Td, Th } from "@/components/ui/primitives";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
 import type { OrdersMessages } from "@/lib/i18n/messages/orders";
-import type { Address, Money, OrderDetail, OrderTransaction } from "@/lib/shopify/orders";
+import type { Address, Money, OrderDetail, OrderDispute, OrderTransaction } from "@/lib/shopify/orders";
 
 /** Order detail cards (server components). Every customer field is null-safe (PCD redaction / guest / POS). */
 
@@ -143,7 +143,7 @@ export function FulfillmentsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx 
                   ))}
                 </ul>
               ) : f.status !== "CANCELLED" && order.shippingTitle ? (
-                <p className="mt-2 text-xs text-faint">{t.trackingNone}</p>
+                <p className="mt-2 text-xs text-subdued">{t.trackingNone}</p>
               ) : null}
             </li>
           ))}
@@ -215,6 +215,49 @@ export function PaymentCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
   );
 }
 
+/* ------------------------------------------------------------------ disputes */
+
+/**
+ * "Tranh chấp": the order's chargebacks / inquiries (getOrderDisputes), above the payment summary. Status, type when
+ * known (needs read_shopify_payments_disputes), what it means for the store, and the way to answer: this app is
+ * read-only, so the button opens the order in Shopify admin, where the evidence is submitted. Nothing without disputes.
+ */
+export function DisputeCard({ disputes, ctx, adminUrl }: { disputes: OrderDispute[]; ctx: Ctx; adminUrl: string }) {
+  const { t } = ctx;
+  if (!disputes.length) return null;
+  const respond = disputes.some((d) => d.status === "NEEDS_RESPONSE");
+  return (
+    <Card title={t.disputeCard} action={disputes.length === 1 ? <DisputeBadge status={disputes[0].status} t={t} /> : null}>
+      <div className="flex flex-col gap-3">
+        <ul className="flex flex-col gap-3">
+          {disputes.map((d, i) => (
+            <li key={`${d.status}-${i}`} className="flex flex-col gap-1">
+              {disputes.length > 1 ? (
+                <p>
+                  <DisputeBadge status={d.status} t={t} />
+                </p>
+              ) : null}
+              {d.initiatedAs ? (
+                <p>
+                  <span className="text-subdued">{t.disputeType}: </span>
+                  <span className="text-ink">{enumLabel(t, "disputeType", d.initiatedAs)}</span>
+                </p>
+              ) : null}
+              <p className="text-ink">{(t as Record<string, string>)[`disputeHint_${d.status}`] ?? enumLabel(t, "dispute", d.status)}</p>
+            </li>
+          ))}
+        </ul>
+        <div>
+          <LinkButton href={adminUrl} target="_blank" rel="noopener noreferrer" variant={respond ? "primary" : "secondary"}>
+            {respond ? t.disputeRespond : t.openInAdmin}
+            <IconExternal size={14} />
+          </LinkButton>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 /* ------------------------------------------------------------------ transactions */
 
 function methodLabel(tx: OrderTransaction): string {
@@ -232,11 +275,12 @@ function methodLabel(tx: OrderTransaction): string {
 const txSign = (tx: OrderTransaction) => (tx.kind === "REFUND" ? "negative" : undefined);
 
 /**
- * The two columns that matter (amount, status) come right after the type, so they're on screen in a phone-wide
- * card: the date sits under the type and the gateway under the payment method. The Method column needs a 32rem
- * card (the order page's main column on desktop); in a narrower one it is not rendered half off the edge but
- * folded into the type cell as a third line ("Visa •••• 4242 · Shopify Payments", wrapping), and Status, then
- * the last visible column, takes the row's right edge padding.
+ * The amount comes right after the type, so it is on screen in a phone-wide card: the date sits under the type and
+ * the gateway under the payment method. The Status and Method columns need a 32rem card (the order page's main column
+ * on desktop); in a narrower one they are not rendered half off the edge (three nowrap columns overflowed a 360px
+ * phone, cutting "Thành công" to "Thành cô") but folded into the type cell as more lines — the method
+ * ("Visa •••• 4242 · Shopify Payments") and the status badge — and Amount, then the last visible column, takes the
+ * row's right edge padding.
  */
 export function TransactionsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
   const { t, lang, tz } = ctx;
@@ -248,8 +292,10 @@ export function TransactionsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx 
             <thead>
               <tr>
                 <Th>{t.txKind}</Th>
-                <Th align="right">{t.txAmount}</Th>
-                <Th className="@max-lg:pr-4">{t.txStatus}</Th>
+                <Th align="right" className="@max-lg:pr-4">
+                  {t.txAmount}
+                </Th>
+                <Th className="hidden @lg:table-cell">{t.txStatus}</Th>
                 <Th className="hidden @lg:table-cell">{t.txMethod}</Th>
               </tr>
             </thead>
@@ -275,17 +321,20 @@ export function TransactionsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx 
                           {method || gateway}
                         </span>
                       ) : null}
+                      {/* the Status column's content while it is hidden; the error code may wrap */}
+                      <span className="mt-1 flex max-w-44 flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal @lg:hidden">
+                        <TxStatus tx={tx} t={t} />
+                      </span>
                     </Td>
-                    <Td align="right">
+                    <Td align="right" className="@max-lg:pr-4">
                       {money(tx.amount, lang, txSign(tx))}
                       {tx.presentmentAmount.currencyCode !== tx.amount.currencyCode ? (
                         <span className="block text-xs text-subdued">{money(tx.presentmentAmount, lang, txSign(tx))}</span>
                       ) : null}
                     </Td>
-                    <Td className="@max-lg:pr-4">
+                    <Td className="hidden @lg:table-cell">
                       <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <TransactionStatusBadge status={tx.status} t={t} />
-                        {tx.errorCode ? <span className="text-xs text-subdued">{tx.errorCode.toLowerCase().replace(/_/g, " ")}</span> : null}
+                        <TxStatus tx={tx} t={t} />
                       </span>
                     </Td>
                     <Td wrap className="hidden @lg:table-cell">
@@ -302,6 +351,16 @@ export function TransactionsCard({ order, ctx }: { order: OrderDetail; ctx: Ctx 
         <p className="p-4 text-subdued">{t.noTransactions}</p>
       )}
     </Card>
+  );
+}
+
+/** Status badge + the gateway's error code ("card declined") of a failed attempt. */
+function TxStatus({ tx, t }: { tx: OrderTransaction; t: OrdersMessages }) {
+  return (
+    <>
+      <TransactionStatusBadge status={tx.status} t={t} />
+      {tx.errorCode ? <span className="text-xs text-subdued">{tx.errorCode.toLowerCase().replace(/_/g, " ")}</span> : null}
+    </>
   );
 }
 
@@ -389,7 +448,7 @@ export function CustomerCard({ order, ctx, customersScope }: { order: OrderDetai
             <p className="text-subdued">{t.noBillingAddress}</p>
           )}
         </Section>
-        {order.customerRedacted || !customersScope ? <p className="text-xs text-faint">{customersScope ? t.pcdHint : t.customerHidden}</p> : null}
+        {order.customerRedacted || !customersScope ? <p className="text-xs text-subdued">{customersScope ? t.pcdHint : t.customerHidden}</p> : null}
       </div>
     </Card>
   );

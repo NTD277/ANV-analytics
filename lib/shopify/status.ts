@@ -1,6 +1,7 @@
 import "server-only";
 import { cacheLife, cacheTag } from "next/cache";
 import { adminGraphql, deniedField, getGrantedScopes, ShopifyError, type ShopifyErrorCode } from "./client";
+import { cacheFailure } from "./result";
 
 /**
  * Store eligibility = token can be minted + API reachable + read_orders granted.
@@ -138,12 +139,15 @@ async function probe(storeId: string): Promise<StoreStatus> {
   }
 }
 
-/** Cached per store (tag `store:<id>`); failures are cached only briefly. */
+/**
+ * Cached per store (tag `store:<id>`). Failures by kind (cacheFailure): a frozen store, wrong credentials or a
+ * missing scope for 5 min (Refresh / saving the store re-probe at once), a timeout for 30 s, throttling for 5 s.
+ */
 export async function getStoreStatus(storeId: string): Promise<StoreStatus> {
   "use cache";
   cacheTag(`store:${storeId}`, `status:${storeId}`);
   const status = await probe(storeId);
   if (status.ok) cacheLife("shopifyMeta");
-  else cacheLife("shopifyError");
+  else cacheFailure(status.code);
   return status;
 }

@@ -54,7 +54,7 @@ Trên Vercel: Settings → Environment Variables → dán cả khối `.env` →
 
 Trang **Connect store** (`/en/connect`) kiểm tra domain + Client ID + secret (không lưu) và tạo sẵn khối biến môi trường để dán vào Vercel.
 
-Trang chủ (**Tất cả cửa hàng**), menu chọn store trên thanh trên cùng và hộp thoại **Xuất tất cả store** nhóm các store theo **email login Shopify của chủ store** — khai báo bằng `SHOPIFY_STORE_<KEY>_LOGIN_EMAIL` (hoặc ô "Email login" ở trang Connect). App không tự lấy email này từ Shopify (ở mọi gói): Shopify chỉ cho app đọc chủ tài khoản (`shop.accountOwner`, cần scope `read_users`) ở store gói **Plus / Advanced**, các store hiện tại đều không đọc được; "Store email" trong Settings → General là email liên hệ, không phải email login, nên không dùng. Nhóm xếp theo email; store chưa khai báo nằm cuối, nhóm "Chưa khai báo email login". Chưa store nào khai báo thì không hiện nhóm.
+Trang chủ (**Tất cả cửa hàng**), menu chọn store trên thanh trên cùng và hộp thoại **Xuất tất cả cửa hàng** nhóm các store theo **email đăng nhập Shopify của chủ store** — khai báo bằng `SHOPIFY_STORE_<KEY>_LOGIN_EMAIL` (hoặc ô "Email đăng nhập Shopify của chủ cửa hàng" ở trang Kết nối cửa hàng). App không tự lấy email này từ Shopify (ở mọi gói): Shopify chỉ cho app đọc chủ tài khoản (`shop.accountOwner`, cần scope `read_users`) ở store gói **Plus / Advanced**, các store hiện tại đều không đọc được; "Store email" trong Settings → General là email liên hệ, không phải email login, nên không dùng. Nhóm xếp theo email; store chưa khai báo nằm cuối, nhóm "Chưa khai báo email đăng nhập". Chưa store nào khai báo thì không hiện nhóm.
 
 Email tài khoản **PayPal** nhận tiền / payout của store thường khác email login, nên khai báo riêng bằng `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` (hoặc ô "Email tài khoản PayPal" trong mục PayPal ở trang Connect). Email này hiện dưới tên store ở trang chủ, cạnh tiêu đề "Tài khoản PayPal" ở trang PayPal và trong danh sách store ở trang Connect; không dùng để nhóm store.
 
@@ -62,7 +62,7 @@ Email tài khoản **PayPal** nhận tiền / payout của store thường khác
 
 Nút **Export to Sheets** ở trang Order transactions ghi giao dịch vào một tab của Google Sheet (cùng các lựa chọn phạm vi như Export CSV: trang hiện tại / tất cả / theo bộ lọc / theo khoảng ngày):
 
-- **Xuất tất cả store** (cạnh Xuất ra Sheets): chọn tháng → danh sách mọi store đang kết nối (tab đích `<tên store> MM/YY`, "tab mới" nếu chưa có, hoặc lý do không xuất được: chưa sẵn sàng, chưa bật Shopify Payments, tháng chưa tới…) → tick store (hoặc tick ô của cả nhóm email login) → Xuất. Các store chạy song song, mỗi store hiện tiến độ và kết quả riêng; tab thiếu thì tự tạo. Huỷ = dừng các store còn đang đọc Shopify (không tạo / ghi tab).
+- **Xuất tất cả cửa hàng** (cạnh Xuất ra Sheets): chọn tháng → danh sách mọi store đang kết nối (tab đích `<tên store> MM/YY`, "tab mới" nếu chưa có, hoặc lý do không xuất được: chưa sẵn sàng, chưa bật Shopify Payments, tháng chưa tới…) → tick store (hoặc tick ô của cả nhóm email đăng nhập) → Xuất. Các store chạy song song, mỗi store hiện tiến độ và kết quả riêng; tab thiếu thì tự tạo. Huỷ = dừng các store còn đang đọc Shopify (không tạo / ghi tab).
 - **Bộ lọc Tháng** (cạnh bộ lọc ngày): chọn 1 tháng → danh sách, Xuất file và Xuất ra Sheets đều theo tháng đó; hai hộp thoại tự chọn "N mục khớp với bộ lọc", Xuất ra Sheets tự chọn tab của tháng (vd. `SOL Footwear 10/26`, chưa có thì tạo). "Tháng trước" / "Từ đầu tháng" trong bộ lọc ngày cũng tính là chọn tháng.
 - **Chọn tab** ngay trong hộp thoại (danh sách tab lấy trực tiếp từ sheet, nhớ lựa chọn cuối cho từng store). Mặc định là tab trùng `LABEL` của store; nếu sheet chưa có tab đó thì app tự tạo.
 - Tab trống → ghi 17 cột của file Export CSV Shopify + cột cuối **Transaction ID** (dùng để nhận ra giao dịch đã có).
@@ -96,13 +96,14 @@ Trang **Đơn hàng** có các nút giống trang Order transactions:
 - **Xuất file**: CSV **đúng định dạng "Export orders" của Shopify** (79 cột, mỗi sản phẩm 1 dòng; thông tin đơn nằm ở dòng đầu của đơn, các dòng sau chỉ có Name, Email, Created at, các cột Lineitem, Vendor, Lineitem discount). Phạm vi: trang hiện tại / tất cả đơn / các đơn khớp bộ lọc (kể cả tab Chưa giao, Chưa thanh toán…) / theo khoảng ngày (ngày tạo đơn, múi giờ store). Định dạng "CSV thuần" giống hệt file Shopify (không BOM, xuống dòng LF); "CSV cho Excel" thêm BOM + CRLF.
   - Đã so từng ô với file export thật của Shopify cho cùng các đơn: trùng hết, trừ **Paid at** (của app sớm hơn 1–2 giây: app lấy giờ capture/sale, Shopify lấy giờ cập nhật đơn), **Lineitem compare at price** của đơn thuộc market khác (app lấy giá so sánh gốc của variant) và vài cột POS (Employee, Location, Device ID, Receipt Number — để trống).
 - **Xuất ra Sheets**: ghi đơn vào một tab của file Sheet đơn hàng (`GOOGLE_ORDERS_SHEET_ID`), cùng bố cục với file CSV + cột cuối `Lineitem ID` để xuất lại không bị trùng: dòng đã có được cập nhật (thanh toán, giao hàng, hoàn tiền…), đơn mới thêm xuống dưới, cột bạn tự thêm giữ nguyên (cách khớp cột như [Export to Google Sheets](#export-to-google-sheets)). Số tiền / số lượng là số (cộng được bằng `SUM`; vì thông tin đơn chỉ ở dòng đầu nên cộng cột Total không bị trùng).
-- **Xuất tất cả store**: chọn tháng + chọn store (nhóm theo email login) → mỗi store ghi vào tab `<tên store> MM/YY` trong file Sheet đơn hàng, chưa có thì tự tạo.
+- **Xuất tất cả cửa hàng**: chọn tháng + chọn store (nhóm theo email đăng nhập) → mỗi store ghi vào tab `<tên store> MM/YY` trong file Sheet đơn hàng, chưa có thì tự tạo.
+- Trên điện thoại (và máy tính bảng đang mở thanh bên), hai nút Google Sheets (**Xuất ra Sheets**, **Xuất tất cả cửa hàng**) gộp vào một nút **Sheets ⌄** có menu chữ; màn hình rộng vẫn là hai nút riêng. Giống ở trang Order transactions, PayPal và Tài khoản PayPal.
 - **Tự động mỗi ngày 00:00 UTC**: `/api/cron/orders-sheets` (Vercel Cron, cùng `CRON_SECRET`) cập nhật đơn của tháng hiện tại (10 ngày đầu tháng chạy thêm tháng trước) vào tab `<tên store> MM/YY`. Tắt cho 1 store: `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY=0`. Chạy tay / điền tháng cũ: `curl -H "Authorization: Bearer $CRON_SECRET" "https://<domain>/api/cron/orders-sheets?store=<store-id>&month=2026-10"`.
 
 Lưu ý:
 
 - Đơn hàng dùng **file Google Sheet riêng** vì rất nhiều ô: một store ~5.500 đơn/tháng ≈ 14.000 dòng × 80 cột ≈ 1,1 triệu ô/tháng, mà mỗi file Google Sheet tối đa 10 triệu ô. Khi file gần đầy, tạo file mới và đổi `GOOGLE_ORDERS_SHEET_ID` (hoặc đặt `SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID` cho store lớn). Nếu để `GOOGLE_ORDERS_SHEET_ID` trùng `GOOGLE_SHEET_ID`, tab đơn hàng tự đặt tên `<tên store> Orders MM/YY` để không đè tab giao dịch.
-- Chưa có quyền `read_all_orders` thì Shopify chỉ trả đơn **60 ngày gần nhất**: tháng cũ hơn sẽ thiếu đơn (hộp thoại Xuất tất cả store có ghi chú).
+- Chưa có quyền `read_all_orders` thì Shopify chỉ trả đơn **60 ngày gần nhất**: tháng cũ hơn sẽ thiếu đơn (hộp thoại Xuất tất cả cửa hàng có ghi chú).
 - Cài đặt: tạo một Google Sheet mới → Share cho email service account quyền **Editor** → đặt `GOOGLE_ORDERS_SHEET_ID` = link sheet → redeploy.
 
 ## Xuất giao dịch PayPal
@@ -111,7 +112,7 @@ Trang **PayPal** (store có `PAYPAL_CLIENT_ID` / `_SECRET`) có 3 nút giống t
 
 - **Xuất file**: CSV. Phạm vi: trang hiện tại / toàn bộ giao dịch trong khoảng ngày đang chọn / các giao dịch khớp bộ lọc Sự kiện / theo khoảng ngày. Đọc thẳng từ PayPal (không dùng cache 15 phút của trang, trừ "trang hiện tại").
 - **Xuất ra Sheets**: ghi vào file Sheet PayPal riêng (`GOOGLE_PAYPAL_SHEET_ID`), tab mặc định `<tên store> PayPal`; cột cuối `Transaction ID` là khoá nên xuất lại không trùng: giao dịch đã có được cập nhật (vd. Đang chờ → Hoàn tất), giao dịch mới thêm xuống dưới. Gross / Fee / Net là số.
-- **Xuất tất cả store**: chọn tháng + store → tab `<tên store> PayPal MM/YY`. Store chưa có API PayPal hiện "Store này chưa có thông tin API PayPal".
+- **Xuất tất cả cửa hàng**: chọn tháng + store → tab `<tên store> PayPal MM/YY`. Store chưa có API PayPal hiện "Cửa hàng này chưa có thông tin API PayPal".
 - **Tự động mỗi ngày 00:00 UTC**: `/api/cron/paypal-sheets` (cùng `CRON_SECRET`), cập nhật cả tháng hiện tại (10 ngày đầu tháng chạy thêm tháng trước). Tắt cho 1 store: `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY=0`; file riêng cho 1 store: `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID`. Chạy tay: `curl -H "Authorization: Bearer $CRON_SECRET" "https://<domain>/api/cron/paypal-sheets?store=<store-id>&month=2026-10"`.
 - PayPal cập nhật giao dịch chậm tối đa ~3 giờ, nên giao dịch cuối ngày sẽ vào ở lần chạy hôm sau. Chưa có `read_all_orders` thì cột `Shopify order` chỉ tìm được đơn 60 ngày gần nhất; khi xuất lại tháng cũ, tên đơn đã ghi trước đó được giữ nguyên.
 - Cài đặt: tạo Google Sheet mới → Share cho email service account quyền **Editor** → đặt `GOOGLE_PAYPAL_SHEET_ID` = link sheet → redeploy.
@@ -121,7 +122,7 @@ Trang **PayPal** (store có `PAYPAL_CLIENT_ID` / `_SECRET`) có 3 nút giống t
 - Các store có **cùng `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL`** (hoặc cùng `PAYPAL_CLIENT_ID`) được coi là dùng chung một tài khoản PayPal. Chỉ cần 1 store trong nhóm có `PAYPAL_CLIENT_ID` / `_SECRET`; các store còn lại dùng chung thông tin đó.
 - Giao dịch thuộc store nào: Shopify gửi **payment ID của đơn** làm **Invoice ID** bên PayPal, nên giao dịch (thanh toán, phí, hoàn tiền, tạm giữ / giải phóng) thuộc store có đơn PayPal (cổng `paypal` hoặc `Credit & Debit Card by PayPal`) mang payment ID đó.
 - Trang PayPal của mỗi store chỉ hiện giao dịch của store đó; nút **Xem toàn bộ tài khoản PayPal** mở trang [Tài khoản PayPal](#tài-khoản-paypal-toàn-bộ-giao-dịch-của-tài-khoản) (mọi giao dịch, kể cả rút tiền về ngân hàng, đổi ngoại tệ và các khoản không thuộc store nào; link cũ `?view=account` tự chuyển sang trang này). (Các thẻ Số dư PayPal, Tiền theo từng store và Hoạt động theo loại đang được ẩn theo yêu cầu; code vẫn giữ trong `account-section.tsx`.)
-- Xuất file / Xuất ra Sheets / Xuất tất cả store / cron của trang PayPal: mỗi store chỉ ghi giao dịch của nó. Toàn bộ tài khoản thì xuất ở trang Tài khoản PayPal (dưới đây).
+- Xuất file / Xuất ra Sheets / Xuất tất cả cửa hàng / cron của trang PayPal: mỗi store chỉ ghi giao dịch của nó. Toàn bộ tài khoản thì xuất ở trang Tài khoản PayPal (dưới đây).
 - Chưa có `read_all_orders` thì chỉ khớp được đơn 60 ngày gần nhất: giao dịch của đơn cũ hơn sẽ không hiện ở store nào.
 
 ### Tài khoản PayPal (toàn bộ giao dịch của tài khoản)
@@ -132,7 +133,7 @@ Mục **Tài khoản PayPal** nằm dưới **PayPal** trong menu của store (c
 - **Tiền đang bị giữ — khi nào được giải phóng** (thẻ thứ hai): với mỗi tài khoản đang bị giữ tiền, chia số tiền bị giữ thành *Trong 7 ngày tới* (gồm cả khoản đã quá ngày ước tính) / *8–30 ngày tới* / *Sau 30 ngày* / *Không có ngày*, kèm ngày giải phóng cuối và nút *Xem theo từng ngày*.
   - API PayPal **không trả về ngày giải phóng**, nên ngày là **ước tính**: mỗi khoản giữ dự phòng (`T2103`) gắn với một giao dịch, và PayPal giải phóng nó (`T2104`) sau một khoảng gần như cố định của từng tài khoản (vd. ~60 hoặc ~45 ngày). App học khoảng này từ các lần giải phóng trong 120 ngày gần nhất (trung vị, bỏ các lần giải phóng sớm do hoàn tiền / khiếu nại) rồi cộng vào ngày bị giữ.
   - *Không có ngày*: tiền giữ không gắn với giao dịch nào (dự phòng cố định / tối thiểu, thường là số tròn như 50.000 US$) và phần bị giữ mà giao dịch không giải thích được. Chỉ PayPal biết khi nào giải phóng phần này.
-  - Cần app PayPal có quyền **Transaction search** (như trang giao dịch). Chỉ đọc các tài khoản đang có tiền bị giữ; lưu tạm 15 phút như số dư.
+  - Cần app PayPal có quyền **Transaction search** (như trang giao dịch). Chỉ đọc các tài khoản đang có tiền bị giữ. Ước tính này được lưu tạm **3 giờ** (bỏ hẳn sau 24 giờ) vì nó đọc nhiều tháng giao dịch; nút Làm mới của trang này lấy lại ngay.
 - Cột (bảng trên web, CSV và Sheets): `Date, Event, Event code, Status, Store, Shopify order, Name, Invoice ID, Currency, Gross, Fee, Net, Balance, Transaction ID`.
   - `Store`: store có đơn mang payment ID trùng Invoice ID (cách khớp như trên); để trống với rút tiền, đổi ngoại tệ và khoản không thuộc store nào đã kết nối.
   - `Balance`: số dư **khả dụng** của tài khoản ngay sau giao dịch, lấy nguyên từ PayPal (`available_balance`).
@@ -155,16 +156,62 @@ PAYPAL_ACCOUNT_MINH_CLIENT_SECRET=…
 ```
 
 - Viết kiểu store cũng được: `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` / `_PAYPAL_CLIENT_ID` / `_PAYPAL_CLIENT_SECRET` (+ `_PAYPAL_SANDBOX`, `_PAYPAL_SHEET_ID`, `_PAYPAL_ACCOUNT_SHEET_MONTHLY=0`) **không có** `SHOPIFY_STORE_<KEY>_DOMAIN` thì được hiểu là tài khoản PayPal không gắn store (thiếu `_DOMAIN` thì không phải store Shopify). Có `_DOMAIN` thì vẫn là PayPal của store đó như cũ. Trùng `<KEY>` / email / Client ID với một `PAYPAL_ACCOUNT_…` thì `PAYPAL_ACCOUNT_…` được dùng.
-- Client ID / Secret lấy từ một PayPal REST app (Live) của chính tài khoản đó, bật **Transaction search** (xem hướng dẫn ở trang PayPal của store chưa có API).
+- Client ID / Secret lấy từ một PayPal REST app (Live) của chính tài khoản đó, bật **Transaction search** và **Customer disputes** (để xem khiếu nại đang mở; xem hướng dẫn ở trang PayPal của store chưa có API).
 - Tài khoản hiện trong **Xuất tất cả tài khoản** (nút ở trang Tài khoản PayPal của bất kỳ store nào) với tab tên đúng bằng email, được cron ghi mỗi ngày, và có trong thẻ **Số dư các tài khoản PayPal**. Không có trang xem giao dịch riêng.
 - Store nào có `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` trùng email này, hoặc có `PAYPAL_CLIENT_ID` trùng Client ID của tài khoản (kể cả khi khai báo email khác — một tài khoản PayPal có thể có nhiều email), **tự nối vào tài khoản**: dùng Client ID / Secret của tài khoản (store không cần khai báo riêng), giao dịch của store hiện ở cột Store, và store có trang PayPal / Tài khoản PayPal như bình thường.
 - Tab của tài khoản nằm trong `PAYPAL_ACCOUNT_<KEY>_SHEET_ID` nếu có, không thì `GOOGLE_PAYPAL_SHEET_ID` (`SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID` của store nối vào không áp dụng cho tab tài khoản).
 - Email sai định dạng, thiếu Client ID / Secret, hoặc trùng email / Client ID với tài khoản khác thì tài khoản bị bỏ qua (log ghi tên biến, không ghi giá trị).
 
+## Các trang
+
+Chung cho mọi trang có nút **Làm mới**: dòng dưới tiêu đề ghi dữ liệu đang xem đã được đọc từ Shopify / PayPal bao lâu ("Cập nhật 3 phút trước", bấm để xem giờ chính xác và múi giờ); bấm Làm mới xong dòng này thành "vừa xong". Ngày giờ trên trang của một cửa hàng theo **múi giờ của cửa hàng** (không phải đồng hồ máy bạn), ghi cạnh bộ chọn ngày hoặc dưới tiêu đề: "Giờ cửa hàng: GMT−8 · Los Angeles".
+
+### Trang chủ (Tất cả cửa hàng)
+
+- Mặc định **Hôm nay** so với kỳ trước (kỳ chạy tới hôm nay được so tới cùng giờ của kỳ trước). Mỗi cửa hàng một dòng, nhóm theo email đăng nhập; dòng nào có số liệu trước thì hiện trước, cửa hàng chậm không giữ các dòng khác. Mỗi dòng ghi múi giờ của cửa hàng (vd. `GMT−8`): "Hôm nay" là ngày theo giờ của từng cửa hàng.
+- Dải **Tất cả cửa hàng** trên bảng: tổng doanh số và giá trị đơn trung bình theo từng loại tiền (không quy đổi), tổng số đơn, phiên và tỷ lệ chuyển đổi của mọi cửa hàng, kèm thay đổi so với kỳ so sánh. Dải chỉ chờ các cửa hàng tối đa **4 giây**: cửa hàng trả lời chậm hơn không được cộng và con số có dấu `*` (bấm để xem lý do). Chip "N cửa hàng chưa sẵn sàng" nhảy tới dòng của cửa hàng đó (ở đó có cách khắc phục).
+- Cột **Cần xử lý** của mỗi dòng (tổng của cả cột nằm trong dải Tất cả cửa hàng), mỗi chip mở đúng danh sách đơn ở trang Đơn hàng:
+  - số **tranh chấp** (chargeback) đang chờ phản hồi / đang xem xét → tab Tranh chấp;
+  - số **đơn chậm giao**: đã thanh toán mà chưa giao từ 3 ngày trở lên (cùng định nghĩa với dòng cảnh báo ở tab Chưa xử lý) → các đơn đó, cũ nhất trước;
+  - **tỷ lệ tranh chấp 90 ngày** (60 ngày nếu chưa có `read_all_orders`) — cùng con số với trang Phân tích: vàng từ 0,5 %, đỏ từ 1 %.
+- **Sắp xếp theo** (hoặc bấm tiêu đề cột chỉ số): `?sort=sales|orders|aov|sessions|cr&dir=asc|desc` xếp hạng mọi cửa hàng thành một danh sách (chờ đủ mọi cửa hàng rồi mới hiện); mặc định vẫn nhóm theo email và hiện dần. **Ẩn cửa hàng không có đơn**: `?hide=idle`. Cả hai nằm trong URL nên lưu bookmark được.
+- Chỉ super admin: thẻ **Tiền Shopify Payments các cửa hàng** dưới bảng.
+
+### Đơn hàng
+
+- Các tab: Tất cả, Chưa xử lý, Chưa thanh toán, **Tranh chấp** (đơn có chargeback cần phản hồi hoặc đang xem xét; tab ghi số đơn, vd. "Tranh chấp (3)"), Đang mở, Đã lưu trữ.
+- Đơn có tranh chấp có nhãn ở dòng và ở trang đơn ("Tranh chấp: Cần phản hồi"…); trang đơn có thẻ **Tranh chấp** với nút **Phản hồi trong Shopify admin**. Đầu trang đơn có nút **Mở trong Shopify admin** (app chỉ đọc: giao hàng, hoàn tiền, trả lời chargeback đều làm trong Shopify).
+- Tab **Chưa xử lý**: mỗi đơn có số ngày đã chờ; dòng cảnh báo "N đơn đã thanh toán chưa xử lý quá 3 ngày" mở đúng các đơn đó, cũ nhất trước.
+- Thanh lọc: Tháng, khoảng ngày, Trạng thái thanh toán, Trạng thái xử lý và Trạng thái luôn hiện; Phương thức giao hàng, Trạng thái trả hàng, Kênh bán hàng, Mức độ rủi ro và Gắn thẻ nằm trong **+ Thêm bộ lọc** cho tới khi dùng.
+- Cuối danh sách: "51–100 / 5.676 đơn hàng"; số trang nằm trong URL (`?p=`), nên quay lại từ trang đơn vẫn đúng trang.
+- Quyền `read_shopify_payments_disputes` là **tuỳ chọn**: có thì thẻ Tranh chấp ghi thêm loại (chargeback / inquiry). Chưa thêm quyền này vào app khi chưa chắc Shopify cấp mà không cần duyệt (giống `read_shopify_payments`); thiếu nó mọi thứ khác vẫn chạy.
+
+### Phân tích
+
+- Hàng **Tỷ lệ tranh chấp 90 ngày** dưới các ô KPI: số đơn có chargeback (đang mở, thắng hoặc thua) trên tổng số đơn tạo trong 90 ngày qua (60 ngày nếu chưa có `read_all_orders`), không phụ thuộc khoảng ngày đang chọn. Vàng từ 0,5 %, đỏ từ 1 %.
+- Mỗi cửa hàng chạy tối đa 3 truy vấn ShopifyQL cùng lúc (các ô KPI trước). Thẻ nào vẫn không tải được thì hiện "—", và một thông báo phía trên giải thích lý do kèm nút **Thử lại**.
+- Khoảng ngày tuỳ chỉnh tối đa 3 năm; dài hơn thì trang rút gọn và ghi rõ ("Tối đa 3 năm – đã rút gọn từ …").
+- Khoảng ngày có hôm nay được lưu tạm 5 phút, các khoảng khác 15 phút.
+- **Tổng doanh số theo sản phẩm**: 8 sản phẩm đầu + "Khác".
+
+### Khoản thanh toán (Shopify Payments)
+
+- Thẻ tóm tắt: **Số dư**, **Khoản thanh toán tiếp theo**, **Đã về ngân hàng** trong khoảng ngày đang chọn, và **Shopify đang tạm giữ ≈** (chỉ hiện khi có): ước tính = tổng `summary.reservedFundsGross` của mọi khoản thanh toán + các dòng tạm giữ chưa vào khoản nào; lưu tạm 15 phút.
+- Dòng **Tổng cộng** cuối bảng theo từng loại tiền cho bộ lọc đang chọn (kể cả khi bộ lọc dài nhiều trang), không tính khoản thất bại / đã huỷ.
+- Trang một khoản thanh toán: dòng **Khác (phí ngăn chặn tranh chấp…)** cho phần Shopify không chia vào loại nào, để Tổng gộp − Phí = Thực nhận; nút **Mở trong Shopify admin**; mũi tên quay lại giữ bộ lọc và trang của danh sách đã mở nó.
+- **Giao dịch đơn hàng** chỉ có bộ lọc (loại, trạng thái khoản thanh toán, tháng, khoảng ngày), không có ô tìm kiếm: API của Shopify không tìm giao dịch theo đơn.
+
+### PayPal
+
+- Khoảng ngày và bộ lọc Sự kiện nằm trên thanh lọc của bảng hoạt động (cả trang PayPal và Tài khoản PayPal); bên phải thanh là lúc dữ liệu được đọc và PayPal đã cập nhật tới giờ nào.
+- **Khiếu nại đang mở**: trang PayPal của một cửa hàng liệt kê khiếu nại (dispute) PayPal đang mở của cửa hàng đó — chỉ hiện khi có. Trang Tài khoản PayPal (super admin) liệt kê khiếu nại đang mở của mọi tài khoản, xếp theo hạn phản hồi, kèm link tới Trung tâm giải quyết (Resolution Center) của PayPal. Chỉ đọc (`GET /v1/customer/disputes`); cần tick tính năng **Customer disputes** trong từng PayPal REST app (developer.paypal.com → Apps & Credentials → app Live → Features). Chưa tick thì thẻ chỉ hiện một dòng hướng dẫn.
+- **Làm mới** ở trang Tài khoản PayPal đọc lại số dư, tiền bị giữ và khiếu nại của mọi tài khoản; ở các trang khác của cửa hàng chỉ đọc lại tài khoản PayPal của cửa hàng đó. Làm mới ở trang chủ không đụng tới PayPal.
+- Không đọc được Shopify của cửa hàng (bị khoá, lỗi 403…): trang PayPal vẫn hiện phần PayPal dưới một cảnh báo — không liên kết đơn hàng, ngày giờ theo UTC (múi giờ cửa hàng lấy từ Shopify), không có nút xuất.
+
 ## Điều hướng và trang sản phẩm
 
-- **Thanh bên trái** có ở mọi trang (điện thoại: nút ☰ ở góc trái thanh trên). Tab đầu là **Tất cả cửa hàng** (trang chủ), rồi các trang của cửa hàng đang xem: Đơn hàng, Phân tích, Thanh toán, Giao dịch, PayPal, Tài khoản PayPal (chỉ khi đăng nhập bằng mật khẩu super admin). Ở trang không thuộc cửa hàng nào (trang chủ, Kết nối cửa hàng), phần cửa hàng hiện cửa hàng xem gần nhất (nhớ trên trình duyệt đó). **Kết nối cửa hàng** nằm cuối thanh.
-- **Ô tìm cửa hàng** ở thanh trên (thay cho nút đổi cửa hàng): gõ một phần tên, domain, email login hoặc email PayPal (không cần dấu); ↑/↓ + Enter hoặc bấm để mở. Ô trống thì liệt kê mọi cửa hàng theo email login. Đổi cửa hàng giữ nguyên mục đang xem (đơn hàng → đơn hàng, Tài khoản PayPal → Tài khoản PayPal). Phím tắt: `/` hoặc Ctrl/⌘ + K.
+- **Thanh bên trái** có ở mọi trang (điện thoại: nút ☰ ở góc trái thanh trên). Tab đầu là **Tất cả cửa hàng** (trang chủ), rồi các trang của cửa hàng đang xem: Đơn hàng, Phân tích, Khoản thanh toán, Giao dịch, PayPal, Tài khoản PayPal (chỉ khi đăng nhập bằng mật khẩu super admin). Ở trang không thuộc cửa hàng nào (trang chủ, Kết nối cửa hàng), phần cửa hàng hiện cửa hàng xem gần nhất (nhớ trên trình duyệt đó). **Kết nối cửa hàng** nằm cuối thanh.
+- **Ô tìm cửa hàng** ở thanh trên (thay cho nút đổi cửa hàng): gõ một phần tên, domain, email login hoặc email PayPal (không cần dấu); ↑/↓ + Enter hoặc bấm để mở. Ô trống thì liệt kê mọi cửa hàng theo email đăng nhập. Đổi cửa hàng giữ nguyên mục đang xem (đơn hàng → đơn hàng, Tài khoản PayPal → Tài khoản PayPal) và các bộ lọc không phụ thuộc cửa hàng (khoảng ngày, tab xem, bộ lọc trạng thái, sắp xếp), nhưng không giữ từ khoá tìm kiếm, thẻ (tag) hay số trang. Đang ở một đơn / khoản thanh toán / sản phẩm thì sang danh sách tương ứng của cửa hàng kia. Phím tắt: `/` hoặc Ctrl/⌘ + K.
 - **Trang sản phẩm (chỉ xem)**: bấm tên hoặc ảnh sản phẩm trong đơn hàng → `/s/<store>/products/<id>`: ảnh, mô tả, biến thể (giá, giá so sánh, tồn kho — tối đa 250 biến thể), trạng thái, danh mục / loại / nhà cung cấp / bộ sưu tập / thẻ, SEO. Không sửa được; nút **Mở trong Shopify admin** để sửa. Mũi tên quay lại về đúng đơn hàng (và danh sách đơn với bộ lọc cũ). Không có danh sách sản phẩm trên thanh bên. Cần quyền `read_products` (mọi store đang có); sản phẩm đã xoá thì đơn hàng không có link.
 
 ## Chạy local

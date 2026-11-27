@@ -1,10 +1,11 @@
 "use client";
 
 import { useId, useState, type ReactNode } from "react";
-import { IconFilter, IconSearch } from "@/components/ui/icons";
+import { IconFilter } from "@/components/ui/icons";
 
 /**
- * Shopify-style index header: view tabs ("All") on the left, a search/filter toggle on the right.
+ * Shopify-style index header: view tabs ("All") on the left, a filter toggle on the right (filter icon only:
+ * these lists have no text search, so the toggle mustn't promise one).
  * The filter bar (server-rendered controls passed as children) is shown when toggled, and always
  * re-opened when a filter becomes active.
  */
@@ -43,9 +44,8 @@ export function TxnViewBar({
           aria-expanded={open}
           aria-controls={id}
           title={toggleLabel}
-          className="inline-flex h-7 items-center gap-0.5 rounded-lg bg-surface px-1.5 text-ink shadow-[var(--shadow-button)] hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-surface-selected"
+          className="inline-flex h-7 items-center rounded-lg bg-surface px-1.5 text-ink shadow-[var(--shadow-button)] hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-surface-selected"
         >
-          <IconSearch size={15} />
           <IconFilter size={15} />
           <span className="sr-only">{toggleLabel}</span>
         </button>

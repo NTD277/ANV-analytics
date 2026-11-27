@@ -4,9 +4,9 @@ import { useMemo, useState } from "react";
 import { IconChevronLeft, IconChevronRight } from "@/components/ui/icons";
 
 /**
- * Two-month calendar range picker (Shopify admin style): Sunday-first grids, ← → month navigation,
- * click a start day then an end day, highlighted range. Works purely on "YYYY-MM-DD" strings, so the
- * dates are whatever calendar the caller uses (the shop's timezone); days after `max` are disabled.
+ * Two-month calendar range picker (Shopify admin style; phones show only the right month): Sunday-first grids,
+ * ← → month navigation, click a start day then an end day, highlighted range. Works purely on "YYYY-MM-DD"
+ * strings, so the dates are whatever calendar the caller uses (the shop's timezone); days after `max` are disabled.
  */
 
 export type CalendarRangeValue = { from: string | null; to: string | null };
@@ -42,9 +42,14 @@ export function CalendarRange({
   labels: { prev: string; next: string };
 }) {
   const maxMonth = max.slice(0, 7);
-  const initial = (value.to ?? value.from ?? max).slice(0, 7);
-  // left month; the right one is left + 1 and never after the month of `max`
-  const [left, setLeft] = useState(() => (shiftMonth(initial, 1) > maxMonth ? shiftMonth(maxMonth, -1) : initial));
+  const minMonth = min?.slice(0, 7);
+  // The left month; the right one is left + 1 and stays within the months of `min` … `max`. It opens with the
+  // range's end month on the right: phones show only that one, and from sm up a range that started the month
+  // before is whole.
+  const [left, setLeft] = useState(() => {
+    const end = (value.to ?? value.from ?? max).slice(0, 7);
+    return shiftMonth(end > maxMonth ? maxMonth : minMonth && end < minMonth ? minMonth : end, -1);
+  });
   const [hover, setHover] = useState<string | null>(null);
 
   const fmt = useMemo(
@@ -67,8 +72,9 @@ export function CalendarRange({
     else onChange({ from, to: day });
   }
 
+  // both on the right month, the one phones show
   const canNext = shiftMonth(left, 1) < maxMonth;
-  const canPrev = !min || left > min.slice(0, 7);
+  const canPrev = !minMonth || shiftMonth(left, 1) > minMonth;
   const navBtn =
     "grid size-8 place-items-center rounded-lg hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-30";
 

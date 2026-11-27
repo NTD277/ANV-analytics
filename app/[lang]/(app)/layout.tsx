@@ -16,6 +16,11 @@ import { listStores, type StoreConfig } from "@/lib/stores/repository";
  * language, log out) and the left navigation — a sidebar from md up, a drawer from the ☰ button on phones. The
  * navigation's first tab is the home page (all stores), then the current (or last visited) store's pages.
  * The parts that list stores read the session cookie, so they render inside <Suspense>.
+ *
+ * Phones (below md): the top bar is ☰, the store search and EN|VI. The logo (the drawer's first item is the same
+ * "All stores") and the log-out button (a labelled row at the bottom of the drawer) leave it, so the search gets
+ * the room and a one-tap logout no longer sits next to the language toggle. A skip link comes first in the Tab
+ * order, before the 13 stops of the top bar and the sidebar.
  */
 export default async function AppLayout({ children, params }: LayoutProps<"/[lang]">) {
   const { lang: raw } = await params;
@@ -23,24 +28,36 @@ export default async function AppLayout({ children, params }: LayoutProps<"/[lan
   const t = common[lang];
   return (
     <>
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 focus:font-semibold focus:text-ink focus:shadow-[var(--shadow-popover)] focus:outline-2 focus:outline-accent"
+      >
+        {t.skipToContent}
+      </a>
       <header className="sticky top-0 z-30 flex h-14 items-center gap-2 bg-nav px-3 sm:gap-3 sm:px-4">
-        <Suspense fallback={<span className="grid size-8 shrink-0 place-items-center text-nav-ink md:hidden"><IconMenu size={18} /></span>}>
+        <Suspense
+          fallback={
+            <span className="grid size-8 shrink-0 place-items-center text-nav-ink md:hidden pointer-coarse:size-10">
+              <IconMenu size={18} />
+            </span>
+          }
+        >
           <DrawerNav lang={lang} />
         </Suspense>
-        <Link href={`/${lang}`} aria-label={t.appName} className="flex shrink-0 items-center gap-2 text-white md:w-52">
+        <Link href={`/${lang}`} aria-label={t.appName} className="flex shrink-0 items-center gap-2 text-white max-md:hidden md:w-52">
           <span className="grid size-8 place-items-center rounded-lg bg-white/10">
             <IconAnalytics size={18} />
           </span>
           <span className="hidden text-sm font-semibold lg:inline">{t.appName}</span>
         </Link>
         <div className="flex min-w-0 flex-1 justify-center">
-          <Suspense fallback={<div className="h-8 w-full max-w-xl rounded-lg bg-white/10" />}>
+          <Suspense fallback={<div className="h-8 w-full max-w-xl rounded-lg bg-white/10 pointer-coarse:h-10" />}>
             <TopBarSearch lang={lang} />
           </Suspense>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <LangSwitch current={lang} label={t.language} />
-          <LogoutButton lang={lang} label={t.logout} />
+          <LogoutButton lang={lang} label={t.logout} className="max-md:hidden" />
         </div>
       </header>
       <div className="flex min-h-[calc(100dvh-56px)]">
@@ -49,7 +66,10 @@ export default async function AppLayout({ children, params }: LayoutProps<"/[lan
             <SideNavigation lang={lang} />
           </Suspense>
         </aside>
-        <main className="min-w-0 flex-1">{children}</main>
+        {/* the skip link's target: focusable from script / the #main link only (no Tab stop, no focus ring) */}
+        <main id="main" tabIndex={-1} className="min-w-0 flex-1 outline-none">
+          {children}
+        </main>
       </div>
     </>
   );
@@ -106,7 +126,13 @@ async function DrawerNav({ lang }: { lang: Locale }) {
   const stores = navStores(await chromeStores(lang));
   return (
     <MobileNav openLabel={t.openMenu} closeLabel={t.closeMenu}>
-      <AppNav lang={lang} stores={stores} labels={navLabels(lang, await hasSuperadmin())} />
+      <AppNav
+        lang={lang}
+        stores={stores}
+        labels={navLabels(lang, await hasSuperadmin())}
+        // on phones log-out lives here, under "Connect a store", not in the top bar
+        footer={<LogoutButton lang={lang} label={t.logout} variant="row" />}
+      />
     </MobileNav>
   );
 }

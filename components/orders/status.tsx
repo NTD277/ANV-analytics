@@ -1,4 +1,5 @@
 import { Badge, type BadgeProgress, type BadgeTone } from "@/components/ui/primitives";
+import { fmt } from "@/lib/i18n/config";
 import type { OrdersMessages } from "@/lib/i18n/messages/orders";
 
 /**
@@ -7,7 +8,7 @@ import type { OrdersMessages } from "@/lib/i18n/messages/orders";
  * (new in a later API version) fall back to a humanized form instead of crashing.
  */
 
-export type EnumPrefix = "fin" | "ful" | "ret" | "del" | "txk" | "txs" | "risk" | "rec" | "cancel";
+export type EnumPrefix = "fin" | "ful" | "ret" | "del" | "txk" | "txs" | "risk" | "rec" | "cancel" | "dispute" | "disputeType" | "disputeHint";
 
 function humanize(value: string): string {
   const s = value.toLowerCase().replace(/_/g, " ");
@@ -63,6 +64,16 @@ const TX_STATUS: Record<string, BadgeTone> = {
   UNKNOWN: "neutral",
 };
 
+/** Red while the store must answer (evidence deadline), amber while the bank decides, green when won. */
+const DISPUTE: Record<string, BadgeTone> = {
+  NEEDS_RESPONSE: "critical",
+  UNDER_REVIEW: "warning",
+  WON: "success",
+  LOST: "neutral",
+  ACCEPTED: "neutral",
+  CHARGE_REFUNDED: "neutral",
+};
+
 const RISK: Record<string, BadgeTone> = { HIGH: "critical", MEDIUM: "warning", LOW: "success", NONE: "neutral", PENDING: "neutral" };
 
 export function PaymentBadge({ status, t }: { status: string | null; t: OrdersMessages }) {
@@ -97,6 +108,11 @@ export function ReturnBadge({ status, t }: { status: string; t: OrdersMessages }
 
 export function TransactionStatusBadge({ status, t }: { status: string; t: OrdersMessages }) {
   return <Badge tone={TX_STATUS[status] ?? "neutral"}>{enumLabel(t, "txs", status)}</Badge>;
+}
+
+/** "Tranh chấp: Cần phản hồi" — a chargeback / inquiry on the order (DisputeStatus). */
+export function DisputeBadge({ status, t }: { status: string; t: OrdersMessages }) {
+  return <Badge tone={DISPUTE[status] ?? "neutral"}>{fmt(t.disputeBadge, { status: enumLabel(t, "dispute", status) })}</Badge>;
 }
 
 export function RiskBadge({ level, t }: { level: string; t: OrdersMessages }) {

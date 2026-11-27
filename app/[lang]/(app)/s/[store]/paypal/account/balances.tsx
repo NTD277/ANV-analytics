@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { PaypalErrorNote } from "@/components/paypal/error-note";
 import { Badge, Card, cx, Skeleton, SkeletonTable, Table, Td, Th } from "@/components/ui/primitives";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
@@ -11,8 +12,10 @@ import type { StoreContext } from "@/lib/store-context";
 
 /**
  * Top of the PayPal account page: every PayPal account's balance (the stores' accounts and those configured on
- * their own), and the total of all of them per currency. The demo store shows its own fixture account only.
- * Sandbox accounts and accounts whose balance can't be read are listed but left out of the total.
+ * their own), and the total of all of them per currency — available first (the money that can be used), then on
+ * hold, then the total. The demo store shows its own fixture account only.
+ * Sandbox accounts and accounts whose balance can't be read are listed but left out of the total; a row that
+ * can't be read says so in one line, with the explanation (often how to fix it) in a popover.
  */
 
 /** Stores listed by name in an account's row before "+N more". */
@@ -25,21 +28,22 @@ const STORES_SHOWN = 3;
 const AMOUNTS = "hidden @xl:table-cell";
 const STORES = "hidden @4xl:table-cell";
 
-type Row = { account: PaypalAccountContext; balances: PaypalBalance[] | null; asOf: string | null; error: string | null };
-
-export function errorText(lang: Locale, error: { code: string; message: string }): string {
-  const t = paypalMessages[lang] as Record<string, string>;
-  return fmt(t[`err_${error.code}`] ?? t.err_generic, { detail: error.message });
-}
+type Row = {
+  account: PaypalAccountContext;
+  balances: PaypalBalance[] | null;
+  asOf: string | null;
+  error: { code: string; message: string } | null;
+};
 
 /**
  * An account's name (mostly its email) that, when it must wrap, wraps before the "@" — not at any letter. Any
- * letter stays the last resort for a part longer than the column.
+ * letter stays the last resort for a part longer than the column (`breakAnywhere`, the default for table cells);
+ * a full-width line (`breakAnywhere={false}`) only wraps at the "@".
  */
-export function AccountName({ name }: { name: string }) {
+export function AccountName({ name, breakAnywhere = true }: { name: string; breakAnywhere?: boolean }) {
   const at = name.lastIndexOf("@");
   return (
-    <span className="font-medium text-ink [overflow-wrap:anywhere]">
+    <span className={cx("font-medium text-ink", breakAnywhere ? "[overflow-wrap:anywhere]" : "break-words")}>
       {at > 0 ? (
         <>
           {name.slice(0, at)}
@@ -140,7 +144,7 @@ export async function PaypalAccountsBalances({ ctx, current }: { ctx: StoreConte
         const res = await getPaypalBalances(account.id);
         return res.ok
           ? { account, balances: shownBalances(res.data.balances), asOf: res.data.asOf, error: null }
-          : { account, balances: null, asOf: null, error: errorText(ctx.lang, res.error) };
+          : { account, balances: null, asOf: null, error: res.error };
       }),
   );
   const counted = rows.filter((r) => r.balances && !r.account.sandbox);
@@ -158,16 +162,33 @@ export async function PaypalAccountsBalances({ ctx, current }: { ctx: StoreConte
 
   return (
     <Card title={t.allBalancesTitle} padded={false}>
+      {/* all accounts: available (usable now) first, then on hold and the total — the held part is often most of it.
+          Side by side from sm, wrapping to the next line when the card is narrower than the three (a tablet with the
+          sidebar leaves it ~480px): never cut off by the card */}
       <div className="px-4 pt-2 pb-4">
         <p className="text-xs text-subdued">{t.allBalancesGrand}</p>
-        <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-          {totals.map((x) => (
-            <p key={x.currency} className="text-2xl leading-8 font-semibold text-ink tnum">
-              {formatMoney(x.total, x.currency, ctx.lang)}
-            </p>
+        <dl className="mt-1 flex flex-col gap-y-2 sm:flex-row sm:flex-wrap sm:gap-x-8">
+          {(
+            [
+              [t.available, (x: (typeof totals)[number]) => x.available, "text-2xl"],
+              [t.withheld, (x: (typeof totals)[number]) => x.withheld, "text-lg"],
+              [t.totalBalance, (x: (typeof totals)[number]) => x.total, "text-lg"],
+            ] as const
+          ).map(([label, pick, size]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-xs text-subdued">{label}</dt>
+              {totals.length ? (
+                totals.map((x) => (
+                  <dd key={x.currency} className={cx(size, "leading-8 font-semibold text-ink tnum")}>
+                    {formatMoney(pick(x), x.currency, ctx.lang)}
+                  </dd>
+                ))
+              ) : (
+                <dd className={cx(size, "leading-8 font-semibold text-faint")}>—</dd>
+              )}
+            </div>
           ))}
-          {totals.length ? null : <p className="text-2xl leading-8 font-semibold text-faint">—</p>}
-        </div>
+        </dl>
       </div>
       {/* narrow: account (stores below it) + total, available / on hold in a row under them; ≥@xl their own
           columns; ≥@4xl the stores column */}
@@ -195,10 +216,18 @@ export async function PaypalAccountsBalances({ ctx, current }: { ctx: StoreConte
                   {names.length > STORES_SHOWN ? ` ${fmt(t.allBalancesMore, { count: names.length - STORES_SHOWN })}` : ""}
                 </span>
               ) : (
-                <span className="text-faint">{t.allBalancesNoStore}</span>
+                <span className="text-subdued">{t.allBalancesNoStore}</span>
               );
-              // no money to show: a note across the three money columns, or under the account on narrow tables
-              const note = balances ? (balances.length ? null : t.noBalances) : fmt(t.allBalancesFailed, { reason: error ?? "" });
+              // no money to show: a note across the three money columns, or under the account on narrow tables —
+              // a failure in one line ("Couldn't read the balance (403)"), its explanation in a popover. A new element
+              // for each of the two places (like holds.tsx's failure()): one element rendered twice is rendered once,
+              // so both copies would get the same popover id and the narrow one's button would open the hidden copy
+              const note = () =>
+                balances ? (
+                  balances.length ? null : t.noBalances
+                ) : error ? (
+                  <PaypalErrorNote lang={ctx.lang} error={error} short={t.allBalancesFailedShort} />
+                ) : null;
               const tone = balances ? "text-subdued" : "text-negative";
               // narrow tables follow every account row with a full-width one (its note, or available / on hold)
               const above = NOTE_ABOVE;
@@ -235,7 +264,7 @@ export async function PaypalAccountsBalances({ ctx, current }: { ctx: StoreConte
                           —
                         </Td>
                         <Td colSpan={3} className={cx(AMOUNTS, tone)}>
-                          <NoteText>{note}</NoteText>
+                          <NoteText>{note()}</NoteText>
                         </Td>
                       </>
                     )}
@@ -244,7 +273,7 @@ export async function PaypalAccountsBalances({ ctx, current }: { ctx: StoreConte
                     <SplitRow items={balances} lang={ctx.lang} />
                   ) : (
                     <NoteRow colSpan={2} className={tone}>
-                      {note}
+                      {note()}
                     </NoteRow>
                   )}
                 </Fragment>
@@ -283,15 +312,40 @@ export async function PaypalAccountsBalances({ ctx, current }: { ctx: StoreConte
   );
 }
 
-export function PaypalAccountsBalancesSkeleton() {
+/**
+ * The card while it loads, shaped like it: title, the three headline figures (`currencies` 32px lines each, like
+ * the real ones — one line per currency; the page can't know how many without calling PayPal, so the usual count),
+ * a row per account plus the total, and the notes. `rows` = the configured accounts + 1 (the page knows them
+ * without calling PayPal). The real table's rows grow with the number of currencies (a line each, plus a second
+ * row on narrow cards), so on a cold load the card can still grow a little when the balances arrive.
+ */
+export function PaypalAccountsBalancesSkeleton({ rows = 4, currencies = 4 }: { rows?: number; currencies?: number }) {
   return (
     <Card padded={false}>
-      <div className="flex flex-col gap-2 p-4" aria-busy="true">
+      <div className="flex flex-col gap-2 px-4 pt-4 pb-4" aria-busy="true">
         <Skeleton className="h-3.5 w-48" />
-        <Skeleton className="h-2.5 w-32" />
-        <Skeleton className="h-6 w-40" />
+        <Skeleton className="mt-1 h-2.5 w-32" />
+        {/* wraps like the real figures (about as wide as one currency's amounts) */}
+        <div className="flex flex-col gap-y-2 sm:flex-row sm:flex-wrap sm:gap-x-8">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex flex-col gap-1.5">
+              <Skeleton className="h-2.5 w-16" />
+              <div className="flex flex-col">
+                {Array.from({ length: currencies }, (_, j) => (
+                  <div key={j} className="flex h-8 items-center">
+                    <Skeleton className={i ? "h-5 w-36" : "h-6 w-48"} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
-      <SkeletonTable rows={4} cols={5} />
+      <SkeletonTable rows={rows} cols={5} />
+      <div className="flex flex-col gap-1.5 px-4 py-3">
+        <Skeleton className="h-2.5 w-full max-w-md" />
+        <Skeleton className="h-2.5 w-full max-w-sm" />
+      </div>
     </Card>
   );
 }

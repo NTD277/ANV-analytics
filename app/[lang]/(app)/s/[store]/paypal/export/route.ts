@@ -1,6 +1,6 @@
 import { io } from "next/cache";
 import type { NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
+import { SESSION_COOKIE, SUPERADMIN_COOKIE, verifySessionToken, verifySuperadminToken } from "@/lib/auth/session";
 import { isLocale } from "@/lib/i18n/config";
 import {
   parsePaypalExportParams,
@@ -42,7 +42,11 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store]
 
   const parsed = parsePaypalExportParams(req.nextUrl.searchParams, { timeZone, now: new Date(started) });
   if (!parsed.ok) return text(parsed.message, 400);
-  const { request, span } = parsed;
+  const { span } = parsed;
+  // view=account (a shared PayPal account's every transaction, all its stores' money) is the super admin's only;
+  // anyone else gets this store's own transactions, as on the page
+  const superadmin = await verifySuperadminToken(req.cookies.get(SUPERADMIN_COOKIE)?.value, started);
+  const request = superadmin ? parsed.request : { ...parsed.request, view: "store" as const };
 
   let rows: PaypalExportRow[];
   try {

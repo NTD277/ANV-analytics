@@ -2,18 +2,35 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { RefreshButton } from "@/components/client/refresh-button";
+import { UpdatedAt } from "@/components/client/updated-at";
+import { shopifyAdminUrl } from "@/components/orders/admin-url";
 import { backToListHref, productHref } from "@/components/orders/back-link";
-import { channelLabel, enumLabel, FulfillmentBadge, PaymentBadge, ReturnBadge } from "@/components/orders/status";
+import { channelLabel, DisputeBadge, enumLabel, FulfillmentBadge, PaymentBadge, ReturnBadge } from "@/components/orders/status";
 import { DataError, StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
-import { Badge, Banner, Card, Page, Skeleton, SkeletonCard } from "@/components/ui/primitives";
+import { IconExternal } from "@/components/ui/icons";
+import { Badge, Banner, Card, LinkButton, Page, Skeleton, SkeletonCard } from "@/components/ui/primitives";
+import { StoreTimeZone } from "@/components/ui/time-zone";
 import { formatDateTime } from "@/lib/format";
 import { fmt } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
-import { ordersMessages } from "@/lib/i18n/messages/orders";
-import { getOrder, ORDER_NOT_FOUND } from "@/lib/shopify/orders";
+import { ordersMessages, type OrdersMessages } from "@/lib/i18n/messages/orders";
+import { DISPUTES_SCOPE, getOrder, getOrderDisputes, ORDER_NOT_FOUND, type OrderDispute } from "@/lib/shopify/orders";
+import type { DataResult } from "@/lib/shopify/result";
+import { hasScope } from "@/lib/shopify/status";
 import { loadStoreContext } from "@/lib/store-context";
-import { CustomerCard, DetailsCard, FulfillmentsCard, ItemsCard, NotesCard, PaymentCard, RiskCard, TagsCard, TransactionsCard } from "./order-cards";
+import {
+  CustomerCard,
+  DetailsCard,
+  DisputeCard,
+  FulfillmentsCard,
+  ItemsCard,
+  NotesCard,
+  PaymentCard,
+  RiskCard,
+  TagsCard,
+  TransactionsCard,
+} from "./order-cards";
 
 /**
  * "#1234 · <store>". Same cached getOrder call (same args) as the page — 'use cache' shares the
@@ -38,6 +55,8 @@ export async function generateMetadata({ params }: PageProps<"/[lang]/s/[store]/
  * Order detail (like Shopify admin → Orders → #1001).
  *   /[lang]/s/[store]/orders/<numeric order id>?back=<urlencoded list query>
  * Unknown / malformed ids → notFound(). `back` restores the list's view, filters and page.
+ * The header links to the same order in Shopify admin (fulfil, refund, answer a chargeback: this app only reads).
+ * Disputes come from their own tolerant query (getOrderDisputes), streamed into a header badge and a card.
  */
 export default function OrderPage({ params, searchParams }: PageProps<"/[lang]/s/[store]/orders/[id]">) {
   return (
@@ -59,15 +78,28 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
   if (!/^\d{1,20}$/.test(id)) notFound();
 
   const backHref = backToListHref(ctx.base, sp.back);
-  const refresh = <RefreshButton storeId={ctx.storeId} label={c.refresh} pendingLabel={c.refreshing} />;
+  const adminUrl = shopifyAdminUrl(ctx.store.domain, `orders/${id}`);
+  const actions = (
+    <>
+      <RefreshButton storeId={ctx.storeId} label={c.refresh} pendingLabel={c.refreshing} />
+      <LinkButton href={adminUrl} target="_blank" rel="noopener noreferrer" variant="primary">
+        {t.openInAdmin}
+        <IconExternal size={14} />
+      </LinkButton>
+    </>
+  );
 
+  // in parallel with the order; a failure only hides the dispute badge and card
+  const disputes = getOrderDisputes(ctx.storeId, id, hasScope(status.scopes, DISPUTES_SCOPE)).catch(
+    (e: unknown): DataResult<OrderDispute[]> => ({ ok: false, error: { code: "http_error", message: e instanceof Error ? e.message : String(e) } }),
+  );
   const res = await getOrder(ctx.storeId, id, status.features.customers, Boolean(status.features.products));
   if (!res.ok) {
     if (res.error.code === ORDER_NOT_FOUND) notFound();
     return (
-      <Page title={t.title} backHref={backHref} actions={refresh}>
+      <Page title={t.title} backHref={backHref} actions={actions}>
         <Card padded={false}>
-          <DataError error={res.error} lang={lang} />
+          <DataError error={res.error} lang={lang} storeId={ctx.storeId} />
         </Card>
       </Page>
     );
@@ -82,10 +114,13 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
     <Page
       title={order.name}
       backHref={backHref}
-      actions={refresh}
+      actions={actions}
       subtitle={
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
           <PaymentBadge status={order.financialStatus} t={t} />
+          <Suspense fallback={null}>
+            <DisputeHeaderBadge disputes={disputes} t={t} />
+          </Suspense>
           <FulfillmentBadge status={order.fulfillmentStatus} t={t} />
           <ReturnBadge status={order.returnStatus} t={t} />
           {order.cancelledAt ? <Badge tone="critical">{t.canceled}</Badge> : null}
@@ -95,6 +130,9 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
             <time dateTime={order.createdAt}>{formatDateTime(order.createdAt, ctx.timeZone, lang)}</time>
             {channel ? ` ${fmt(t.fromChannel, { channel })}` : null}
           </span>
+          <StoreTimeZone timeZone={ctx.timeZone} lang={lang} at={order.createdAt} />
+          {/* how old this read of the order is (cache fill), next to Refresh */}
+          <UpdatedAt at={order.fetchedAt} lang={lang} timeZone={ctx.timeZone} className="text-xs" />
         </div>
       }
     >
@@ -111,6 +149,9 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
         <div className="flex min-w-0 flex-col gap-4">
           <ItemsCard order={order} ctx={cardCtx} />
           <FulfillmentsCard order={order} ctx={cardCtx} />
+          <Suspense fallback={null}>
+            <DisputeSection disputes={disputes} ctx={cardCtx} adminUrl={adminUrl} />
+          </Suspense>
           <PaymentCard order={order} ctx={cardCtx} />
           <TransactionsCard order={order} ctx={cardCtx} />
         </div>
@@ -127,6 +168,25 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
       </div>
     </Page>
   );
+}
+
+/** The most urgent dispute as a badge next to the payment status ("Tranh chấp: Cần phản hồi"); nothing without one. */
+async function DisputeHeaderBadge({ disputes, t }: { disputes: Promise<DataResult<OrderDispute[]>>; t: OrdersMessages }) {
+  const res = await disputes;
+  return res.ok && res.data.length ? <DisputeBadge status={res.data[0].status} t={t} /> : null;
+}
+
+async function DisputeSection({
+  disputes,
+  ctx,
+  adminUrl,
+}: {
+  disputes: Promise<DataResult<OrderDispute[]>>;
+  ctx: Parameters<typeof DisputeCard>[0]["ctx"];
+  adminUrl: string;
+}) {
+  const res = await disputes;
+  return res.ok ? <DisputeCard disputes={res.data} ctx={ctx} adminUrl={adminUrl} /> : null;
 }
 
 function OrderDetailSkeleton() {

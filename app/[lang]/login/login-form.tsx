@@ -50,7 +50,7 @@ export function LoginForm({ lang, labels }: { lang: string; labels: LoginLabels 
           required
           autoFocus
           autoComplete="current-password"
-          className="h-9 rounded-lg border border-line-strong px-3 outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
+          className="h-9 rounded-lg border border-input-border px-3 outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
         />
       </label>
       {error ? (

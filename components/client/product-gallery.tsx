@@ -5,7 +5,8 @@ import { IconImage } from "@/components/ui/icons";
 
 /**
  * Product images: one large, thumbnails below to switch. The URLs are Shopify CDN previews already resized
- * (≤ 1200 px); next/image isn't configured for that CDN.
+ * (≤ 1200 px); next/image isn't configured for that CDN. The large image is at most 360px tall (letterboxed), so the
+ * Variants card — price and stock per variant, what this read-only page is for — starts on the first screen at 900px.
  */
 export function ProductGallery({
   media,
@@ -19,7 +20,7 @@ export function ProductGallery({
   const [index, setIndex] = useState(0);
   if (!media.length) {
     return (
-      <div className="grid aspect-[4/3] place-items-center rounded-xl border border-dashed border-line bg-surface-muted text-faint">
+      <div className="grid aspect-[4/3] max-h-[360px] w-full place-items-center rounded-xl border border-dashed border-line bg-surface-muted text-subdued">
         <span className="flex flex-col items-center gap-1 text-[13px]">
           <IconImage size={28} />
           {labels.noMedia}
@@ -37,7 +38,7 @@ export function ProductGallery({
         href={current.url}
         target="_blank"
         rel="noopener noreferrer"
-        className="relative block aspect-square max-h-[520px] w-full overflow-hidden rounded-xl border border-line bg-surface-muted"
+        className="relative block aspect-square max-h-[360px] w-full overflow-hidden rounded-xl border border-line bg-surface-muted"
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img

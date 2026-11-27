@@ -2,12 +2,13 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { TransitionLink } from "@/components/client/filters";
 import { IconArrowDown, IconArrowUp, IconChevronDown } from "@/components/ui/icons";
-import { Badge, Table, Td, Th } from "@/components/ui/primitives";
+import { Badge, cx, Table, Td, Th } from "@/components/ui/primitives";
 import { formatCalendarDate, formatDate, formatDateTime, formatMoney, formatPercent } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
 import { payoutsMessages } from "@/lib/i18n/messages/payouts";
 import { presentmentFor, showsOrderMoney, type TxnRow } from "@/lib/shopify/transactions";
 import { CellPopover, IconInfo, PopoverLine } from "./cell-popover";
+import { payoutHref } from "./params";
 import { titleCase, TxnStatusBadge, txnRowLabel } from "./ui";
 
 /** Grey pill used by Shopify for order and payout references ("#SOL 2911", "#147006193888"). */
@@ -15,15 +16,27 @@ const chipClass =
   "inline-flex h-6 items-center rounded-lg bg-surface-selected px-2 text-xs font-medium text-ink ring-1 ring-line ring-inset hover:bg-line focus-visible:outline-2 focus-visible:outline-accent";
 
 /**
+ * Width at which each layout switches from the stacked list to the table; also the table's min-width.
+ * Literal class names (Tailwind only sees whole strings). Order transactions: 8 columns, ~950px at their narrowest
+ * (the Type labels wrap), so a 1280px laptop (card ≈ 975–992px) and a 1366px one (≈ 1078px) keep the table.
+ * Inside a payout: 6 columns, ~743px (46rem, measured).
+ */
+const LAYOUT = {
+  all: { table: "hidden @min-[60rem]:block", list: "@min-[60rem]:hidden", minW: "min-w-[60rem]" },
+  inPayout: { table: "hidden @min-[46rem]:block", list: "@min-[46rem]:hidden", minW: "min-w-[46rem]" },
+} as const;
+
+/**
  * Shopify admin "Order transactions" table (Payouts → transactions, and the transactions inside a payout):
- * Date ↓ | Type (card icon) | Order | Status | Payout | Payout date | Charge ▾ | Fee ▾ | Net.
+ * Date ↓ | Type (card icon) | Order | Status | Payout (+ payout date under it) | Charge ▾ | Fee ▾ | Net.
+ * Inside a payout (`inPayout`) Status and Payout are left out — every row has the payout's own status, id and
+ * date, which the page header already shows — as on Shopify's payout detail.
  * Server component; the charge/fee/payout-date popovers use the HTML Popover API (no client JS).
  *
- * The 9 columns need ~1050-1110px (1440px screen next to the sidebar: the card is ~1150px). Narrower cards
- * (phones, tablets, laptops below ~1376px) get a stacked list instead (date + order / type + net /
- * status + payout date + payout / charge ▾ + fee ▾) rather than a sideways-scrolling table that hides the
- * amounts. The list keeps every column and both popovers. A container query picks the view, so it follows
- * the card's width rather than the viewport's.
+ * Narrower cards (phones, tablets) get a stacked list instead (date + order / type + net / status + payout date +
+ * payout / charge ▾ + fee ▾) rather than a sideways-scrolling table that hides the amounts. The list keeps every
+ * column and both popovers. A container query picks the view, so it follows the card's width rather than the
+ * viewport's (see LAYOUT).
  */
 export function OrderTxnTable({
   rows,
@@ -32,6 +45,8 @@ export function OrderTxnTable({
   base,
   sort,
   idPrefix = "tx",
+  inPayout = false,
+  payoutBack = "",
 }: {
   rows: TxnRow[];
   lang: Locale;
@@ -42,6 +57,10 @@ export function OrderTxnTable({
   sort?: { href: string; reverse: boolean };
   /** Unique per table on the page (popover ids). */
   idPrefix?: string;
+  /** The rows all belong to the payout this page shows: leave out its status, id and date. */
+  inPayout?: boolean;
+  /** `?back=` for the payout links (payoutBack in ./params), so the payout page returns to this list. */
+  payoutBack?: string;
 }) {
   const t = payoutsMessages[lang];
   const dateHeader = sort ? (
@@ -53,20 +72,14 @@ export function OrderTxnTable({
   ) : (
     t.colDate
   );
+  const layout = inPayout ? LAYOUT.inPayout : LAYOUT.all;
+  const view = { rows, lang, timeZone, base, idPrefix, dateHeader, inPayout, payoutBack };
   return (
     <div className="@container">
-      <div className="hidden @min-[68rem]:block">
-        <DesktopTable rows={rows} lang={lang} timeZone={timeZone} base={base} idPrefix={idPrefix} dateHeader={dateHeader} />
+      <div className={layout.table}>
+        <DesktopTable {...view} className={layout.minW} />
       </div>
-      <TxnList
-        rows={rows}
-        lang={lang}
-        timeZone={timeZone}
-        base={base}
-        idPrefix={idPrefix}
-        dateHeader={dateHeader}
-        className="@min-[68rem]:hidden"
-      />
+      <TxnList {...view} className={layout.list} />
     </div>
   );
 }
@@ -79,30 +92,44 @@ type ViewProps = {
   /** Each view needs its own popover ids: both are in the DOM, one of them display:none. */
   idPrefix: string;
   dateHeader: ReactNode;
+  inPayout: boolean;
+  payoutBack: string;
+  className?: string;
 };
 
-function DesktopTable({ rows, lang, timeZone, base, idPrefix, dateHeader }: ViewProps) {
+/** Help popover for payout dates (estimated while a transaction is pending). */
+function PayoutDateHelp({ id, lang }: { id: string; lang: Locale }) {
   const t = payoutsMessages[lang];
   return (
-    // 10px cell padding instead of 12px (first/last keep 16px): 9 columns are tight on a 1440px screen
-    // next to the sidebar, and the Type column gets the ~30px back so long labels wrap at most once.
-    // min-w = the container width at which OrderTxnTable switches from the list to this table.
-    <Table className="min-w-[68rem] [&_td]:px-2.5 [&_th]:px-2.5">
+    <CellPopover id={id} label={t.payoutDateHelpLabel} trigger={<IconInfo />} align="start">
+      <p className="max-w-72">{t.payoutDateHelp}</p>
+    </CellPopover>
+  );
+}
+
+function DesktopTable({ rows, lang, timeZone, base, idPrefix, dateHeader, inPayout, payoutBack, className }: ViewProps) {
+  const t = payoutsMessages[lang];
+  return (
+    // 8px cell padding instead of 12px (first/last keep 16px): the columns are tight on a laptop next to the
+    // sidebar, and the Type column gets the room back so long labels wrap at most once.
+    // min-w (className) = the container width at which OrderTxnTable switches from the list to this table.
+    <Table className={cx(className, "[&_td]:px-2 [&_th]:px-2")}>
       <thead>
         <tr>
           <Th>{dateHeader}</Th>
           <Th>{t.colType}</Th>
           <Th>{t.colOrder}</Th>
-          <Th>{t.colStatus}</Th>
-          <Th>{t.colPayout}</Th>
-          <Th>
-            <span className="inline-flex items-center gap-1">
-              {t.colPayoutDate}
-              <CellPopover id={`${idPrefix}-pdhelp`} label={t.payoutDateHelpLabel} trigger={<IconInfo />} align="start">
-                <p className="max-w-72">{t.payoutDateHelp}</p>
-              </CellPopover>
-            </span>
-          </Th>
+          {inPayout ? null : (
+            <>
+              <Th>{t.colStatus}</Th>
+              <Th>
+                <span className="inline-flex items-center gap-1">
+                  {t.colPayout}
+                  <PayoutDateHelp id={`${idPrefix}-pdhelp`} lang={lang} />
+                </span>
+              </Th>
+            </>
+          )}
           <Th align="right">{t.colCharge}</Th>
           <Th align="right">{t.colFee}</Th>
           <Th align="right">{t.colNet}</Th>
@@ -128,17 +155,20 @@ function DesktopTable({ rows, lang, timeZone, base, idPrefix, dateHeader }: View
                 </Link>
               ) : null}
             </Td>
-            <Td>
-              <TxnStatusBadge status={r.payout.status} lang={lang} />
-            </Td>
-            <Td>
-              <PayoutChip row={r} lang={lang} base={base} />
-            </Td>
-            <Td>
-              {r.payoutDate ? (
-                <span title={r.payoutDateEstimated ? t.estimated : undefined}>{formatCalendarDate(r.payoutDate, lang)}</span>
-              ) : null}
-            </Td>
+            {inPayout ? null : (
+              <>
+                <Td>
+                  <TxnStatusBadge status={r.payout.status} lang={lang} />
+                </Td>
+                <Td>
+                  {/* the payout and its date in one cell: 8 columns fit a 1280px laptop */}
+                  <span className="flex flex-col items-start gap-0.5">
+                    <PayoutChip row={r} lang={lang} base={base} back={payoutBack} />
+                    <PayoutDate row={r} lang={lang} />
+                  </span>
+                </Td>
+              </>
+            )}
             <Td align="right">
               <ChargeCell row={r} lang={lang} id={`${idPrefix}-c-${r.id}`} />
             </Td>
@@ -163,28 +193,30 @@ function DesktopTable({ rows, lang, timeZone, base, idPrefix, dateHeader }: View
  *   status · payout date · #payout …… charge ▾ · fee ▾
  * The last line wraps on phones: the amounts then get their own right-aligned line under the status. The
  * charge is left out only when it reads the same as the net and has no breakdown (fee-less adjustments).
+ * Inside a payout (`inPayout`) the last line has only the amounts.
  */
-function TxnList({ rows, lang, timeZone, base, idPrefix, dateHeader, className }: ViewProps & { className?: string }) {
+function TxnList({ rows, lang, timeZone, base, idPrefix, dateHeader, inPayout, payoutBack, className }: ViewProps) {
   const t = payoutsMessages[lang];
   return (
     <div className={className}>
       <div className="flex h-9 items-center justify-between gap-3 border-b border-line bg-surface-muted px-4 text-xs font-medium whitespace-nowrap text-subdued">
         <span className="flex min-w-0 items-center gap-1.5">
           {dateHeader}
-          <span aria-hidden>·</span>
-          {/* same help as the table's Payout date header */}
-          <span className="inline-flex items-center gap-1">
-            {t.colPayoutDate}
-            <CellPopover id={`${idPrefix}-lpdhelp`} label={t.payoutDateHelpLabel} trigger={<IconInfo />} align="start">
-              <p className="max-w-72">{t.payoutDateHelp}</p>
-            </CellPopover>
-          </span>
+          {inPayout ? null : (
+            <>
+              <span aria-hidden>·</span>
+              {/* same help as the table's Payout header */}
+              <span className="inline-flex items-center gap-1">
+                {t.colPayoutDate}
+                <PayoutDateHelp id={`${idPrefix}-lpdhelp`} lang={lang} />
+              </span>
+            </>
+          )}
         </span>
         <span>{t.colNet}</span>
       </div>
       <ul className="divide-y divide-line">
         {rows.map((r) => {
-          const payoutDate = r.payoutDate ? formatCalendarDate(r.payoutDate, lang) : null;
           const showCharge =
             chargePresentment(r) != null || formatMoney(r.amount, r.currency, lang) !== formatMoney(r.net, r.currency, lang);
           const showFee = r.fee !== 0 || feeLines(r).length > 0;
@@ -215,29 +247,29 @@ function TxnList({ rows, lang, timeZone, base, idPrefix, dateHeader, className }
                   {formatMoney(r.net, r.currency, lang)}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <TxnStatusBadge status={r.payout.status} lang={lang} />
-                  {payoutDate ? (
-                    <span className="text-xs whitespace-nowrap text-subdued" title={t.colPayoutDate}>
-                      {r.payoutDateEstimated ? `${t.estimated} ${payoutDate}` : payoutDate}
+              {inPayout && !showCharge && !showFee ? null : (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {inPayout ? null : (
+                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <TxnStatusBadge status={r.payout.status} lang={lang} />
+                      <PayoutDate row={r} lang={lang} />
+                      {/* also when the payout's date couldn't be looked up */}
+                      <PayoutChip row={r} lang={lang} base={base} back={payoutBack} />
+                    </span>
+                  )}
+                  {showCharge || showFee ? (
+                    // ml-auto: stays on the right edge, also when it wraps onto its own line
+                    <span className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs whitespace-nowrap">
+                      {showCharge ? (
+                        <ChargeCell row={r} lang={lang} id={`${idPrefix}-lc-${r.id}`} label={t.listCharge} buttonClassName="min-h-6" />
+                      ) : null}
+                      {showFee ? (
+                        <FeeCell row={r} lang={lang} id={`${idPrefix}-lf-${r.id}`} label={t.colFee} buttonClassName="min-h-6" />
+                      ) : null}
                     </span>
                   ) : null}
-                  {/* also when the payout's date couldn't be looked up */}
-                  <PayoutChip row={r} lang={lang} base={base} />
-                </span>
-                {showCharge || showFee ? (
-                  // ml-auto: stays on the right edge, also when it wraps onto its own line
-                  <span className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs whitespace-nowrap">
-                    {showCharge ? (
-                      <ChargeCell row={r} lang={lang} id={`${idPrefix}-lc-${r.id}`} label={t.listCharge} buttonClassName="min-h-6" />
-                    ) : null}
-                    {showFee ? (
-                      <FeeCell row={r} lang={lang} id={`${idPrefix}-lf-${r.id}`} label={t.colFee} buttonClassName="min-h-6" />
-                    ) : null}
-                  </span>
-                ) : null}
-              </div>
+                </div>
+              )}
             </li>
           );
         })}
@@ -271,20 +303,32 @@ function TypeCell({ row, lang }: { row: TxnRow; lang: Locale }) {
   return (
     <span className="inline-flex items-center gap-2 align-middle leading-6">
       <TypeIcon row={row} />
-      {/* long labels ("Dispute prevention fee debit") wrap so the table fits a 1440px screen */}
+      {/* long labels ("Dispute prevention fee debit") wrap so the table fits a laptop screen */}
       <span className="max-w-[170px] whitespace-normal text-balance text-ink">{txnRowLabel(row, lang)}</span>
       {row.test ? <Badge tone="warning">{payoutsMessages[lang].testBadge}</Badge> : null}
     </span>
   );
 }
 
+/** Payout date under the payout chip; "Estimated 28 Nov 2026" while the transaction is pending. */
+function PayoutDate({ row, lang }: { row: TxnRow; lang: Locale }) {
+  if (!row.payoutDate) return null;
+  const t = payoutsMessages[lang];
+  const date = formatCalendarDate(row.payoutDate, lang);
+  return (
+    <span className="text-xs whitespace-nowrap text-subdued" title={t.colPayoutDate}>
+      {row.payoutDateEstimated ? `${t.estimated} ${date}` : date}
+    </span>
+  );
+}
+
 /** "#147006193888" chip linking to the payout (whenever the row has a payout id, with or without its date). */
-function PayoutChip({ row, lang, base }: { row: TxnRow; lang: Locale; base: string }) {
+function PayoutChip({ row, lang, base, back }: { row: TxnRow; lang: Locale; base: string; back: string }) {
   if (!row.payout.id) return null;
   const t = payoutsMessages[lang];
   return (
     <Link
-      href={`${base}/payouts/${row.payout.id}`}
+      href={payoutHref(base, row.payout.id, back)}
       className={chipClass}
       title={
         row.payoutDate

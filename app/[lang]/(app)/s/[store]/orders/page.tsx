@@ -1,24 +1,28 @@
 import type { Metadata } from "next";
 import { Suspense, type ReactNode } from "react";
-import { ClearFilters, FilterPill, SearchField } from "@/components/client/filters";
+import { ClearFilters, FilterPill, SearchField, TransitionLink } from "@/components/client/filters";
 import { MonthFilter } from "@/components/client/month-filter";
 import { RefreshButton } from "@/components/client/refresh-button";
 import { PendingArea } from "@/components/client/url-state";
 import { DateRangeControl } from "@/components/date-range-control";
 import { orderAllStoresLabels, orderExportLabels, orderSheetLabels } from "@/components/orders/export-labels";
+import { MoreFilters } from "@/components/orders/more-filters";
 import { OrderSortMenu } from "@/components/orders/sort-menu";
 import { enumLabel } from "@/components/orders/status";
 import { TagFilter } from "@/components/orders/tag-filter";
 import { AllStoresSheetDialog } from "@/components/payouts/all-stores-sheet-dialog";
 import { ExportDialog } from "@/components/payouts/export-dialog";
 import { SheetExportDialog, type SheetInfo } from "@/components/payouts/sheet-export-dialog";
+import { SheetsMenu } from "@/components/payouts/sheets-menu";
+import { DataUpdatedAt, SubtitleLine } from "@/components/payouts/ui";
 import { StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { hrefWith, ViewTabs } from "@/components/ui/nav";
 import { Banner, Button, Card, Page, Skeleton } from "@/components/ui/primitives";
 import { formatMonthLabel, formatRangeLabel, monthBounds, monthOfResolved, recentMonths, resolveRange, todayInZone, type RangePreset } from "@/lib/date-range";
+import { formatNumber } from "@/lib/format";
 import { SHEET_ID_ENV, sheetSetupFor, spreadsheetUrl, type SheetSetupProblem } from "@/lib/google/sheets";
-import { fmt, intlLocale } from "@/lib/i18n/config";
+import { fmt, intlLocale, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { dates } from "@/lib/i18n/messages/dates";
 import { ordersMessages, type OrdersMessages } from "@/lib/i18n/messages/orders";
@@ -26,6 +30,8 @@ import { payoutsMessages } from "@/lib/i18n/messages/payouts";
 import {
   buildOrdersSearchQuery,
   countOrders,
+  getOpenDisputes,
+  getStaleUnfulfilled,
   hasActiveFilters,
   listOrders,
   ORDER_FILTER_PARAMS,
@@ -37,9 +43,14 @@ import {
   RISK_FILTERS,
   SORT_DEFAULT_DIR,
   SORT_FIELDS,
+  STALE_UNFULFILLED_DAYS,
+  staleUnfulfilledParams,
   type ListOrdersArgs,
+  type OpenDisputes,
   type OrderCount,
+  type OrderView,
   type SortField,
+  type StaleUnfulfilled,
 } from "@/lib/shopify/orders";
 import type { DataResult } from "@/lib/shopify/result";
 import { isDemoStore } from "@/lib/shopify/demo";
@@ -56,7 +67,7 @@ import { SheetButton } from "@/components/payouts/sheet-export-dialog";
  * Orders index (like Shopify admin → Orders).
  *
  * URL params:
- *   view=unfulfilled|unpaid|open|archived      Shopify's default views (absent = All)
+ *   view=unfulfilled|unpaid|disputes|open|archived   Shopify's default views + open chargebacks (absent = All)
  *   q=<free text>                              order number, customer, email, product, SKU, tag … (field:value terms allowed)
  *   payment=paid|pending|authorized|partially_paid|partially_refunded|refunded|voided|expired|unpaid   (repeatable)
  *   fulfillment=unfulfilled|partial|fulfilled|scheduled|on_hold|request_declined                      (repeatable)
@@ -68,11 +79,15 @@ import { SheetButton } from "@/components/payouts/sheet-export-dialog";
  *   tag=<tag>                                  repeatable, AND-ed
  *   range=<preset>|custom&from=&to=            created_at in the shop timezone (absent = all time)
  *   sort=created_at|number|updated_at|customer|total|items|payment|fulfillment|destination  &dir=asc|desc
- *   after=<cursor> | before=<cursor>           cursor pagination (50 per page)
+ *   after=<cursor> | before=<cursor>  &p=<n>   cursor pagination (50 per page); p = page number for "51–100"
  *
  * Header actions like Order transactions: Export all stores (Google Sheets, one month per store), Export to
  * Sheets (this store, orders spreadsheet) and Export (Shopify's orders_export.csv layout). The Month filter sets
  * range=custom for one calendar month; the export dialogs then default to that month.
+ *
+ * Side reads that never hold the list back (own Suspense boundaries, failures render nothing): the open disputes
+ * (count on the "Tranh chấp" tab, badges on the rows) and, on the plain Unfulfilled tab, the paid orders waiting
+ * STALE_UNFULFILLED_DAYS+ days (one banner line linking to them, oldest first).
  */
 export async function generateMetadata({ params }: PageProps<"/[lang]/s/[store]/orders">): Promise<Metadata> {
   const { lang, store } = await params;
@@ -103,8 +118,8 @@ const DATE_PRESETS: readonly RangePreset[] = [
 /** Months offered by the Month filter (newest first). */
 const MONTHS_SHOWN = 24;
 
-/** Page URL params copied into an export request (the cursor is added for "Current page" only). */
-const EXPORT_FILTER_KEYS: readonly string[] = ORDER_LIST_PARAMS.filter((k) => k !== "after" && k !== "before");
+/** Page URL params copied into an export request (the cursor is added for "Current page" only; the page number never). */
+const EXPORT_FILTER_KEYS: readonly string[] = ORDER_LIST_PARAMS.filter((k) => k !== "after" && k !== "before" && k !== "p");
 
 const SORT_DIR_LABELS: Record<SortField, "date" | "number" | "text"> = {
   created_at: "date",
@@ -141,8 +156,16 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
   const path = `${ctx.base}/orders`;
   const features = status.features;
 
-  const viewLabels = { all: t.viewAll, unfulfilled: t.viewUnfulfilled, unpaid: t.viewUnpaid, open: t.viewOpen, archived: t.viewArchived };
+  const viewLabels: Record<OrderView, string> = {
+    all: t.viewAll,
+    unfulfilled: t.viewUnfulfilled,
+    unpaid: t.viewUnpaid,
+    disputes: t.viewDisputes,
+    open: t.viewOpen,
+    archived: t.viewArchived,
+  };
   const tabs = ORDER_VIEWS.map((v) => ({
+    view: v,
     label: viewLabels[v],
     href: hrefWith(path, sp, { view: v === "all" ? null : v, after: null, before: null }),
     active: filters.view === v,
@@ -170,6 +193,10 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
   };
   const list = settled(listOrders(ctx.storeId, listArgs));
   const count = settled(countOrders(ctx.storeId, query));
+  // every open dispute of the store (not the list's filters): the Disputes tab's count + the rows' badges
+  const disputes = settled(getOpenDisputes(ctx.storeId));
+  // the plain Unfulfilled tab only: following the banner's link sets filters, which hides the banner again
+  const stale = filters.view === "unfulfilled" && !filtered ? settled(getStaleUnfulfilled(ctx.storeId, ctx.timeZone, today)) : null;
 
   const metricsRange = range ? { from: range.from, to: range.to } : { from: today, to: today };
   const metricsLabel = !range ? t.metricToday : range.preset === "custom" ? formatRangeLabel(range.from, range.to, lang) : dates[lang][range.preset];
@@ -178,32 +205,40 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
     <Page
       title={t.title}
       wide
+      // page meta: how old the list is (cache fill), next to Refresh
+      subtitle={
+        <Suspense fallback={<SubtitleLine />}>
+          <DataUpdatedAt data={list} lang={lang} timeZone={ctx.timeZone} />
+        </Suspense>
+      }
       actions={
         <>
           <RefreshButton storeId={ctx.storeId} label={c.refresh} pendingLabel={c.refreshing} />
-          {/* the demo store has no export fixtures */}
+          {/* the demo store has no export fixtures. Phones: the two Sheets exports are one "Sheets" menu */}
           {isDemoStore(ctx.store) ? null : (
-            <Suspense
-              fallback={
-                <>
-                  <AllStoresButton label={orderAllStoresLabels(lang).allButton} disabled />
-                  <SheetButton label={orderSheetLabels(lang).sheetButton} disabled />
-                  <Button variant="primary" disabled>
-                    {orderExportLabels(lang).exportButton}
-                  </Button>
-                </>
-              }
-            >
-              <ExportAction
-                ctx={ctx}
-                count={count}
-                today={today}
-                // a view tab (Unfulfilled …) narrows the list too: "orders matching your search" exports it
-                filtersActive={filtered || filters.view !== "all"}
-                month={month}
-                months={months}
-              />
-            </Suspense>
+            <SheetsMenu label={c.sheetsMenu} menuLabel={c.sheetsMenuLabel}>
+              <Suspense
+                fallback={
+                  <>
+                    <AllStoresButton label={orderAllStoresLabels(lang).allButton} disabled />
+                    <SheetButton label={orderSheetLabels(lang).sheetButton} disabled />
+                    <Button variant="primary" disabled>
+                      {orderExportLabels(lang).exportButton}
+                    </Button>
+                  </>
+                }
+              >
+                <ExportAction
+                  ctx={ctx}
+                  count={count}
+                  today={today}
+                  // a view tab (Unfulfilled …) narrows the list too: "orders matching your search" exports it
+                  filtersActive={filtered || filters.view !== "all"}
+                  month={month}
+                  months={months}
+                />
+              </Suspense>
+            </SheetsMenu>
           )}
         </>
       }
@@ -227,14 +262,24 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
         </Suspense>
       ) : null}
 
+      {/* right above the list it is about (streams in; nothing when there are none) */}
+      {stale ? (
+        <Suspense fallback={null}>
+          <StaleUnfulfilledBanner stale={stale} t={t} lang={lang} path={path} today={today} />
+        </Suspense>
+      ) : null}
+
       <Card padded={false}>
         <div className="border-b border-line">
-          <ViewTabs tabs={tabs} />
+          {/* the tabs render at once; the Disputes tab gets its count when the open disputes arrive */}
+          <Suspense fallback={<ViewTabs tabs={tabs} />}>
+            <OrderViewTabs tabs={tabs} disputes={disputes} t={t} lang={lang} />
+          </Suspense>
         </div>
         <div className="flex flex-col gap-2 border-b border-line px-3 py-2.5">
           <div className="flex items-center gap-2">
             <SearchField value={filters.q} placeholder={t.searchPlaceholder} clearLabel={c.clear} />
-            <OrderSortMenu label={t.sortLabel} fields={sortFields} value={filters.sort} dir={filters.dir} />
+            <OrderSortMenu label={t.sortLabel} dirLabel={t.sortDirection} fields={sortFields} value={filters.sort} dir={filters.dir} />
           </div>
           {/* Below lg: one row that scrolls sideways (edge to edge, so a cut-off pill shows there is more) instead
               of five wrapped rows. The pill menus are position:fixed popovers, so the scroller can't clip them. */}
@@ -245,7 +290,7 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
               selected={month}
               clearLabel={c.clear}
             />
-            <DateRangeControl lang={lang} range={range} today={today} allowAll presets={DATE_PRESETS} />
+            <DateRangeControl lang={lang} range={range} today={today} allowAll presets={DATE_PRESETS} timeZone={ctx.timeZone} />
             <FilterPills t={t} filters={filters} clearLabel={c.clear} />
             {filtered ? <ClearFilters params={[...ORDER_FILTER_PARAMS]} label={t.clearAll} /> : null}
           </div>
@@ -255,6 +300,8 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
             <OrdersTable
               list={list}
               count={count}
+              disputes={disputes}
+              storeId={ctx.storeId}
               lang={lang}
               timeZone={ctx.timeZone}
               today={today}
@@ -363,6 +410,66 @@ async function ExportAction({
   );
 }
 
+/**
+ * View tabs with the number of open disputes on "Tranh chấp" ("Tranh chấp (11)"), so a dispute waiting for an answer
+ * is seen without opening the tab. No number when there are none or the read failed.
+ */
+async function OrderViewTabs({
+  tabs,
+  disputes,
+  t,
+  lang,
+}: {
+  tabs: { view: OrderView; label: string; href: string; active: boolean }[];
+  disputes: Promise<DataResult<OpenDisputes>>;
+  t: OrdersMessages;
+  lang: Locale;
+}) {
+  const res = await disputes;
+  const n = res.ok ? res.data.count : 0;
+  const count = res.ok && res.data.more ? `${formatNumber(n, lang)}+` : formatNumber(n, lang);
+  return <ViewTabs tabs={tabs.map((tab) => (tab.view === "disputes" && n > 0 ? { ...tab, label: fmt(t.viewCount, { view: tab.label, count }) } : tab))} />;
+}
+
+/**
+ * One banner line over the plain Unfulfilled tab: "6 đơn đã thanh toán chưa xử lý quá 3 ngày — Xem các đơn này".
+ * The link only sets params the list already has (payment, sort, date range), so the result is the same orders the
+ * banner counted, oldest first. Nothing when there are none or the count failed.
+ */
+async function StaleUnfulfilledBanner({
+  stale,
+  t,
+  lang,
+  path,
+  today,
+}: {
+  stale: Promise<DataResult<StaleUnfulfilled>>;
+  t: OrdersMessages;
+  lang: Locale;
+  path: string;
+  today: string;
+}) {
+  const res = await stale;
+  if (!res.ok || !res.data.count || !res.data.oldestDay) return null;
+  const { count, precision, oldestDay } = res.data;
+  const n = precision === "AT_LEAST" ? `${formatNumber(count, lang)}+` : formatNumber(count, lang);
+  const text = fmt(count === 1 ? t.staleBannerOne : t.staleBanner, { count: n, days: STALE_UNFULFILLED_DAYS });
+  const href = `${path}?${new URLSearchParams(staleUnfulfilledParams(oldestDay, today))}`;
+  return (
+    <Banner
+      tone="warning"
+      title={
+        <>
+          {text} —{" "}
+          <TransitionLink href={href} className="font-medium underline hover:no-underline">
+            {t.staleView}
+          </TransitionLink>
+        </>
+      }
+    />
+  );
+}
+
 /** Loaders return DataResult; this only guards an unexpected rejection of a promise that may never be awaited. */
 function settled<T>(p: Promise<DataResult<T>>): Promise<DataResult<T>> {
   return p.catch((e: unknown) => ({ ok: false, error: { code: "http_error", message: e instanceof Error ? e.message : String(e) } }));
@@ -407,18 +514,52 @@ function FilterPills({
   ];
   const risk = RISK_FILTERS.map((v) => ({ value: v, label: enumLabel(t, "risk", v.toUpperCase()) }));
 
+  // Payment, fulfillment and status are always pills; the rest wait in "+ Thêm bộ lọc" until used (an active one
+  // is a pill too), so the bar fits one row on a 1280px screen.
   return (
     <>
       <FilterPill label={t.filterPayment} param="payment" options={payment} selected={filters.payment} clearLabel={clearLabel} />
       <FilterPill label={t.filterFulfillment} param="fulfillment" options={fulfillment} selected={filters.fulfillment} clearLabel={clearLabel} />
       <FilterPill label={t.filterStatus} param="status" options={statusOptions} selected={filters.status} clearLabel={clearLabel} />
-      <FilterPill label={t.filterDelivery} param="delivery" options={delivery} selected={filters.delivery} clearLabel={clearLabel} />
-      <FilterPill label={t.filterReturn} param="return" options={returns} selected={filters.returns} clearLabel={clearLabel} />
-      <FilterPill label={t.filterChannel} param="channel" options={channels} selected={filters.channel} clearLabel={clearLabel} />
-      <FilterPill label={t.filterRisk} param="risk" options={risk} selected={filters.risk} clearLabel={clearLabel} />
-      <TagFilter
-        selected={filters.tags}
-        labels={{ title: t.filterTag, placeholder: t.tagPlaceholder, add: t.tagAdd, remove: t.tagRemove, clear: clearLabel }}
+      <MoreFilters
+        label={t.addFilter}
+        items={[
+          {
+            key: "delivery",
+            label: t.filterDelivery,
+            active: filters.delivery.length > 0,
+            pill: <FilterPill label={t.filterDelivery} param="delivery" options={delivery} selected={filters.delivery} clearLabel={clearLabel} />,
+          },
+          {
+            key: "return",
+            label: t.filterReturn,
+            active: filters.returns.length > 0,
+            pill: <FilterPill label={t.filterReturn} param="return" options={returns} selected={filters.returns} clearLabel={clearLabel} />,
+          },
+          {
+            key: "channel",
+            label: t.filterChannel,
+            active: filters.channel.length > 0,
+            pill: <FilterPill label={t.filterChannel} param="channel" options={channels} selected={filters.channel} clearLabel={clearLabel} />,
+          },
+          {
+            key: "risk",
+            label: t.filterRisk,
+            active: filters.risk.length > 0,
+            pill: <FilterPill label={t.filterRisk} param="risk" options={risk} selected={filters.risk} clearLabel={clearLabel} />,
+          },
+          {
+            key: "tag",
+            label: t.filterTag,
+            active: filters.tags.length > 0,
+            pill: (
+              <TagFilter
+                selected={filters.tags}
+                labels={{ title: t.filterTag, placeholder: t.tagPlaceholder, add: t.tagAdd, remove: t.tagRemove, clear: clearLabel }}
+              />
+            ),
+          },
+        ]}
       />
     </>
   );
@@ -428,8 +569,12 @@ function FilterPills({
 function OrdersPageSkeleton() {
   return (
     <div className="mx-auto w-full max-w-[1400px] px-4 py-5 sm:px-6" aria-busy="true">
-      <div className="mb-4 flex h-8 items-center justify-between">
-        <Skeleton className="h-5 w-28" />
+      {/* title (28px) + "Cập nhật …" line (20px), like the real header */}
+      <div className="mb-4 flex items-start justify-between">
+        <div className="flex flex-col gap-2 py-1">
+          <Skeleton className="h-5 w-28" />
+          <Skeleton className="h-3 w-36" />
+        </div>
         <Skeleton className="h-8 w-24 rounded-lg" />
       </div>
       <div className="flex flex-col gap-4">
@@ -443,7 +588,7 @@ function OrdersPageSkeleton() {
           <div className="flex flex-col gap-2 border-b border-line px-3 py-2.5">
             <Skeleton className="h-8 w-full rounded-lg" />
             <div className="flex gap-1.5 overflow-hidden *:shrink-0 lg:flex-wrap">
-              {Array.from({ length: 7 }, (_, i) => (
+              {Array.from({ length: 6 }, (_, i) => (
                 <Skeleton key={i} className="h-7 w-24 rounded-lg" />
               ))}
             </div>

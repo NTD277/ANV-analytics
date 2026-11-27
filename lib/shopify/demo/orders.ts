@@ -2,7 +2,9 @@ import type { DemoHandlers } from "./types";
 
 /**
  * Demo fixtures for the orders feature — keyed by GraphQL operation name
- * (OrdersList, OrdersCount, OrderDetail in lib/shopify/orders.ts).
+ * (OrdersList, OrdersCount, OrderDetail, OpenOrderDisputes, OrderDisputes, OrderDisputeSearch, StaleUnfulfilled in
+ * lib/shopify/orders.ts; StoreAttention in lib/shopify/overview.ts: home's "Cần xử lý" chips and the Analytics
+ * dispute-rate tile, counted from these same orders so the chips match the lists they open).
  *
  * ~300 fictional orders over the last ~120 days, generated deterministically:
  *  - order counts per calendar day come from a PRNG seeded with the absolute day number, so an order
@@ -11,7 +13,10 @@ import type { DemoHandlers } from "./types";
  *  - orders "later today" than the current time are hidden until their time comes
  *  - honours first/after/last/before, sortKey/reverse, and the search syntax produced by
  *    buildOrdersSearchQuery (status, financial_status, fulfillment_status, return_status, delivery_method,
- *    source_name, risk_level, tag/tag_not, created_at ranges, test, name, email, sku, gateway, free text)
+ *    source_name, risk_level, chargeback_status, tag/tag_not, created_at ranges, id, test, name, email, sku, gateway,
+ *    free text)
+ *  - a few card orders get a chargeback (open while recent, won/lost later) and a few paid orders are never
+ *    shipped, so the Disputes tab, the dispute badges/card and the stale-unfulfilled banner have something to show
  * All names, emails, addresses and numbers are invented.
  */
 
@@ -154,6 +159,8 @@ type DemoOrder = {
   attributes: { key: string; value: string }[];
   risk: string;
   recommendation: string;
+  /** DisputeStatus of the order's chargeback, null without one. */
+  chargeback: string | null;
 };
 
 function addressOf(c: DemoCustomer) {
@@ -293,6 +300,9 @@ function buildOrder(number: number, createdAt: number, seed: number, now: number
   const isCard = gatewayKey === "shopify_payments";
   const isCod = gatewayKey === "Cash on Delivery (COD)";
   const isManual = gatewayKey === "manual";
+  // their own generator, so every order keeps the content it had before these existed
+  const extraRng = mulberry32(seed + 13);
+  const extra = { stuck: extraRng(), dispute: extraRng(), stage: extraRng() };
 
   const txs: Tx[] = [];
   let txSeq = 0;
@@ -402,6 +412,8 @@ function buildOrder(number: number, createdAt: number, seed: number, now: number
       fulfillment = "ON_HOLD";
     } else if (r.hold > 0.985 && age < 4) {
       fulfillment = "SCHEDULED";
+    } else if (extra.stuck < 0.03 && deliveryMethod === "shipping" && !test) {
+      fulfillment = "UNFULFILLED"; // never shipped: the stale-unfulfilled banner and age chips
     } else if (age > r.fulfillDelay) {
       const shipAt = createdAt + r.fulfillDelay * DAY;
       const sinceShip = age - r.fulfillDelay;
@@ -476,6 +488,12 @@ function buildOrder(number: number, createdAt: number, seed: number, now: number
     }
   }
 
+  // chargebacks: open (needs response / under review) for the first weeks, decided after that
+  let chargeback: string | null = null;
+  if (!cancelled && isCard && !test && received > 0 && age > 5 && extra.dispute < 0.06) {
+    chargeback = age < 40 ? (extra.stage < 0.6 ? "NEEDS_RESPONSE" : "UNDER_REVIEW") : extra.stage < 0.4 ? "WON" : extra.stage < 0.85 ? "LOST" : "ACCEPTED";
+  }
+
   const risk = r.risk < 0.84 ? "LOW" : r.risk < 0.94 ? "MEDIUM" : r.risk < 0.975 ? "HIGH" : "PENDING";
   const recommendation = risk === "LOW" ? "ACCEPT" : risk === "MEDIUM" ? "INVESTIGATE" : risk === "HIGH" ? "CANCEL" : "NONE";
 
@@ -532,6 +550,7 @@ function buildOrder(number: number, createdAt: number, seed: number, now: number
     attributes: tagRng() < 0.05 ? [{ key: "Gift message", value: "Happy birthday! Enjoy." }] : [],
     risk,
     recommendation,
+    chargeback,
   };
 }
 
@@ -653,6 +672,8 @@ function matchTerm(o: DemoOrder, t: Term): boolean | null {
       return any((v) => o.sourceName.toLowerCase() === v);
     case "risk_level":
       return any((v) => o.risk.toLowerCase() === v);
+    case "chargeback_status":
+      return any((v) => (o.chargeback ?? "").toLowerCase() === v);
     case "tag":
       return any((v) => o.tags.some((tag) => tag.toLowerCase() === v));
     case "tag_not":
@@ -873,6 +894,13 @@ function detailNode(o: DemoOrder, all: DemoOrder[], withCustomer: boolean) {
 
 /* ------------------------------------------------------------------ handlers */
 
+/** `ordersCount(query:, limit: null)` of a search: Shopify caps the count at 10 000 (AT_LEAST above). */
+function ordersCount(all: DemoOrder[], query: unknown): { count: number; precision: "EXACT" | "AT_LEAST" } {
+  const n = filterOrders(all, query).length;
+  const limit = 10_000;
+  return { count: Math.min(n, limit), precision: n > limit ? "AT_LEAST" : "EXACT" };
+}
+
 export const ordersHandlers: DemoHandlers = {
   OrdersList: (v) => {
     const orders = sortOrders(filterOrders(dataset(), v.query), v.sortKey, v.reverse);
@@ -905,11 +933,7 @@ export const ordersHandlers: DemoHandlers = {
       },
     };
   },
-  OrdersCount: (v) => {
-    const n = filterOrders(dataset(), v.query).length;
-    const limit = 10_000;
-    return { ordersCount: { count: Math.min(n, limit), precision: n > limit ? "AT_LEAST" : "EXACT" } };
-  },
+  OrdersCount: (v) => ({ ordersCount: ordersCount(dataset(), v.query) }),
   ProductDetail: (v) => {
     const id = typeof v.id === "string" ? Number(v.id.slice(v.id.lastIndexOf("/") + 1)) : NaN;
     const p = PRODUCTS[id - PRODUCT_ID_BASE];
@@ -962,5 +986,51 @@ export const ordersHandlers: DemoHandlers = {
     const all = dataset();
     const o = all.find((x) => x.legacyId === id);
     return { order: o ? detailNode(o, all, v.withCustomer !== false) : null };
+  },
+  /** Ids of the orders with an open dispute, one search per status (getOpenDisputes). */
+  OpenOrderDisputes: (v) => {
+    const first = typeof v.first === "number" ? v.first : 50;
+    const all = dataset();
+    const page = (query: unknown) => {
+      const found = filterOrders(all, query);
+      return { pageInfo: { hasNextPage: found.length > first }, nodes: found.slice(0, first).map((o) => ({ legacyResourceId: o.legacyId })) };
+    };
+    return { needsResponse: page(v.needsResponse), underReview: page(v.underReview) };
+  },
+  /** `Order.disputes` (asked only with read_shopify_payments_disputes, which the demo store doesn't list). */
+  OrderDisputes: (v) => {
+    const id = typeof v.id === "string" ? v.id.slice(v.id.lastIndexOf("/") + 1) : "";
+    const o = dataset().find((x) => x.legacyId === id);
+    return { order: o ? { disputes: o.chargeback ? [{ status: o.chargeback, initiatedAs: "CHARGEBACK" }] : [] } : null };
+  },
+  /** One `id:<id> chargeback_status:<s>` search per alias (getOrderDisputes without the disputes scope). */
+  OrderDisputeSearch: (v) => {
+    const all = dataset();
+    return Object.fromEntries(
+      Object.entries(v).map(([alias, query]) => [alias, { nodes: filterOrders(all, query).slice(0, 1).map((o) => ({ id: `gid://shopify/Order/${o.legacyId}` })) }]),
+    );
+  },
+  /** Count + oldest of the paid orders waiting too long for fulfillment (getStaleUnfulfilled). */
+  StaleUnfulfilled: (v) => {
+    const found = sortOrders(filterOrders(dataset(), v.query), "CREATED_AT", false);
+    return {
+      ordersCount: { count: found.length, precision: "EXACT" },
+      orders: { nodes: found.slice(0, 1).map((o) => ({ createdAt: iso(o.createdAt) })) },
+    };
+  },
+  /**
+   * Home's "Cần xử lý" counts and the dispute rate (getStoreAttention, also read by the Analytics tile): each alias
+   * counts the orders its search matches, exactly as OrdersCount / StaleUnfulfilled do for the lists the chips open.
+   */
+  StoreAttention: (v) => {
+    const all = dataset();
+    const oldestStale = sortOrders(filterOrders(all, v.stale), "CREATED_AT", false)[0];
+    return {
+      disputes: ordersCount(all, v.disputes),
+      stale: ordersCount(all, v.stale),
+      disputed: ordersCount(all, v.disputed),
+      recent: ordersCount(all, v.recent),
+      oldestStale: { nodes: oldestStale ? [{ createdAt: iso(oldestStale.createdAt) }] : [] },
+    };
   },
 };

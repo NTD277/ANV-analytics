@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { paypalAllStoresLabels, paypalExportLabels, paypalSheetLabels } from "@/components/paypal/export-labels";
 import { AllStoresSheetDialog } from "@/components/payouts/all-stores-sheet-dialog";
 import { ExportDialog } from "@/components/payouts/export-dialog";
-import { one, pickMany, type SP } from "@/components/payouts/params";
+import { pickMany, type SP } from "@/components/payouts/params";
 import { SheetExportDialog, type SheetInfo } from "@/components/payouts/sheet-export-dialog";
 import { Button } from "@/components/ui/primitives";
 import { formatMonthLabel, monthOfResolved, recentMonths, type ResolvedRange } from "@/lib/date-range";
@@ -10,7 +10,7 @@ import { SHEET_ID_ENV, sheetSetupFor, spreadsheetUrl, type SheetSetupProblem } f
 import { fmt, intlLocale, type Locale } from "@/lib/i18n/config";
 import { payoutsMessages } from "@/lib/i18n/messages/payouts";
 import { EVENT_GROUPS } from "@/lib/paypal/events";
-import { getStorePaypalActivity, parsePaypalView } from "@/lib/paypal/attribution";
+import { getStorePaypalActivity } from "@/lib/paypal/attribution";
 import { DATASETS } from "@/lib/shopify/sheet-datasets";
 import { monthFormat, monthOf, monthTabName } from "@/lib/shopify/transactions-monthly";
 import type { StoreContext } from "@/lib/store-context";
@@ -19,10 +19,11 @@ import { AllStoresButton } from "@/components/payouts/all-stores-sheet-dialog";
 import { SheetButton } from "@/components/payouts/sheet-export-dialog";
 
 /**
- * The PayPal page's URL params an export carries (the table's page is used by the "Current page" scope only;
- * view=account exports a shared PayPal account's every transaction instead of this store's).
+ * The PayPal page's URL params an export carries (the table's page is used by the "Current page" scope only). Never
+ * view=account: like the table, a store's export holds its own transactions (a shared account's every transaction is
+ * the PayPal account page's export, super admin only — ./export refuses it to anyone else).
  */
-const PAYPAL_FILTER_KEYS: readonly string[] = ["range", "from", "to", "event", "page", "view"];
+const PAYPAL_FILTER_KEYS: readonly string[] = ["range", "from", "to", "event", "page"];
 /** Sheets: a store's tabs only ever hold its own transactions (the daily cron fills the same tabs), never view=account. */
 const PAYPAL_SHEET_FILTER_KEYS: readonly string[] = ["range", "from", "to", "event", "page"];
 
@@ -98,13 +99,10 @@ export async function PaypalExportAction({
   range: ResolvedRange;
   today: string;
 }): Promise<ReactNode> {
-  // the table's own (cached) read: "N transactions matching the event filter" counts the same rows
-  const view = parsePaypalView(one(sp.view));
-  // Sheets always writes this store's own transactions; on a shared account's whole-account view that's another read
-  const sheetView = view === "account" && ctx.store.paypalSharedWith ? "store" : view;
-  const [res, sheetRes, sheet] = await Promise.all([
-    getStorePaypalActivity(ctx.storeId, range.from, range.to, ctx.timeZone, view),
-    sheetView === view ? null : getStorePaypalActivity(ctx.storeId, range.from, range.to, ctx.timeZone, sheetView),
+  // the table's own (cached) read: "N transactions matching the event filter" counts the same rows. Always this
+  // store's own transactions, like the table: a shared account's whole view is the PayPal account page's (super admin)
+  const [res, sheet] = await Promise.all([
+    getStorePaypalActivity(ctx.storeId, range.from, range.to, ctx.timeZone, "store"),
     paypalSheetInfo(ctx, today),
   ]);
   const events = pickMany(sp.event, EVENT_GROUPS);
@@ -122,7 +120,6 @@ export async function PaypalExportAction({
     month: null,
   });
   const scope = scopeOf(res);
-  const sheetScope = sheetRes ? scopeOf(sheetRes) : scope;
   const labels = paypalExportLabels(ctx.lang);
   return (
     <>
@@ -143,7 +140,7 @@ export async function PaypalExportAction({
         sheetLabels={paypalSheetLabels(ctx.lang)}
         filterKeys={PAYPAL_SHEET_FILTER_KEYS}
         tabMonth={rangeMonth}
-        {...sheetScope}
+        {...scope}
       />
       <ExportDialog
         exportUrl={`${ctx.base}/paypal/export`}

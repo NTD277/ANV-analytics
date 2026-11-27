@@ -55,6 +55,7 @@ export function MonthFilter({
   return (
     <Popover
       width={220}
+      label={label}
       trigger={({ open, toggle, id }) => (
         <button
           type="button"

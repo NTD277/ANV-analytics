@@ -200,6 +200,14 @@ function build(now: number): World {
   }
   drafts.push({ type: "RESERVED_FUNDS", test: false, at: today - 47 * DAY + 3 * HOUR, sourceType: "SYSTEM_ADJUSTMENT", adjustmentReason: null, amount: -250, fee: 0, net: -250, orderN: null, payout: null });
   drafts.push({ type: "RESERVED_FUNDS_REVERSAL", test: false, at: today - 16 * DAY + 3 * HOUR, sourceType: "SYSTEM_ADJUSTMENT", adjustmentReason: null, amount: 250, fee: 0, net: 250, orderN: null, payout: null });
+  // Still held: one reserve already in a payout and one not paid out yet ("Shopify is holding ≈ 138.40" on Payouts).
+  drafts.push({ type: "RESERVED_FUNDS", test: false, at: today - 9 * DAY + 3 * HOUR, sourceType: "SYSTEM_ADJUSTMENT", adjustmentReason: null, amount: -120, fee: 0, net: -120, orderN: null, payout: null });
+  drafts.push({ type: "RESERVED_FUNDS", test: false, at: now - 2 * HOUR, sourceType: "SYSTEM_ADJUSTMENT", adjustmentReason: null, amount: -18.4, fee: 0, net: -18.4, orderN: null, payout: null });
+  // Dispute prevention fee: like on Shopify, no payout summary field covers it (the payout detail's "Other" line).
+  const preventionOrder = sp.find((o) => o.at > today - 21 * DAY);
+  if (preventionOrder) {
+    drafts.push({ type: "ADJUSTMENT", test: false, at: preventionOrder.at + 3 * DAY, sourceType: "ADJUSTMENT", adjustmentReason: "dispute_prevention_fee", amount: -15, fee: 0, net: -15, orderN: preventionOrder.n, payout: null });
+  }
   const testOrder = sp.find((o) => o.at > today - 3 * DAY);
   if (testOrder) {
     drafts.push({ type: "CHARGE", test: true, at: testOrder.at + 60_000, sourceType: "CHARGE", adjustmentReason: null, amount: 1, fee: 0.33, net: 0.67, orderN: null, payout: null });
@@ -233,6 +241,7 @@ function build(now: number): World {
         summary.refundsGross += t.amount;
         summary.refundsFee += t.fee;
       } else if (t.type.startsWith("RESERVED_FUNDS")) summary.reservedGross += t.amount;
+      else if (t.adjustmentReason === "dispute_prevention_fee") continue; // in the payout's net, in no summary field
       else {
         summary.adjustmentsGross += t.amount;
         summary.adjustmentsFee += t.fee;
@@ -410,7 +419,8 @@ function ymdMatches(ts: Term[], field: string, day: string | null): boolean {
 
 /** OrderTransaction id behind a balance transaction (orders demo numbering: base + n*10 + 1 sale, + 3 refund). */
 function orderTxnIdOf(t: Txn): number | null {
-  if (t.orderN == null) return null;
+  // adjustments (dispute prevention fee) name the order but no order transaction, as on Shopify
+  if (t.orderN == null || t.type === "ADJUSTMENT") return null;
   return ORDER_TXN_BASE + t.orderN * 10 + (t.type === "REFUND" ? 3 : 1);
 }
 
@@ -595,6 +605,34 @@ export const payoutsHandlers: DemoHandlers = {
     const id = Number(values(terms(v.query), "id")[0]);
     const p = payoutIndexById(w).get(id);
     return { shopifyPaymentsAccount: { payouts: { nodes: p ? [payoutNode(p, true)] : [] } } };
+  },
+
+  /** Every payout, newest first, with its reserve (lib/shopify/payouts.ts getPayoutLedger). */
+  PayoutLedger: (v) => {
+    const w = world();
+    const page = paginate(w.payouts, v);
+    return {
+      shopifyPaymentsAccount: {
+        payouts: {
+          pageInfo: { hasNextPage: page.pageInfo.hasNextPage, endCursor: page.pageInfo.endCursor },
+          nodes: page.nodes.map((p) => payoutNode(p, true)),
+        },
+      },
+    };
+  },
+
+  /** Amounts of the reserve rows not in a payout yet. */
+  PendingReserveTxns: (v) => {
+    const w = world();
+    const page = paginate(filterTxns(w, v), { first: 250, after: v.after });
+    return {
+      shopifyPaymentsAccount: {
+        balanceTransactions: {
+          pageInfo: { hasNextPage: page.pageInfo.hasNextPage, endCursor: page.pageInfo.endCursor },
+          nodes: page.nodes.map((t) => ({ amount: money(t.amount) })),
+        },
+      },
+    };
   },
 
   /** Balance transactions page: sortKey PROCESSED_AT, `reverse: true` = newest first (API default is oldest first). */

@@ -1,6 +1,6 @@
 import "server-only";
 import { cacheTag } from "next/cache";
-import { autoGranularity, diffDays, isValidYmd, RANGE_PRESETS, type RangeParams } from "@/lib/date-range";
+import { addDays, autoGranularity, diffDays, isValidYmd, RANGE_PRESETS, todayInZone, zonedDayStartISO, type RangeParams } from "@/lib/date-range";
 import { percentChange } from "@/lib/format";
 import { adminGraphql, gidToId, orderGid, type GraphqlError } from "./client";
 import { settle, toDataError, type DataResult } from "./result";
@@ -10,7 +10,8 @@ import { num, runShopifyQL } from "./shopifyql";
  * Orders list + order detail (Admin GraphQL 2026-10).
  *
  * URL → normalized filters (parseOrderFilters, whitelisted) → Shopify search string
- * (buildOrdersSearchQuery, pure) → cached reads (listOrders / countOrders / getOrder / getOrderMetrics).
+ * (buildOrdersSearchQuery, pure) → cached reads (listOrders / countOrders / getOrder / getOrderMetrics), plus the
+ * tolerant side reads that never hold the list or the order back (getOpenDisputes / getOrderDisputes / getStaleUnfulfilled).
  *
  * Every cached read RETURNS a DataResult ({ ok: false, error: { code, message } } on failure, cached
  * briefly with "shopifyError") instead of throwing: an Error thrown out of a 'use cache' scope loses
@@ -25,14 +26,19 @@ import { num, runShopifyQL } from "./shopifyql";
 
 /* ------------------------------------------------------------------ filter vocabulary */
 
-export const ORDER_VIEWS = ["all", "unfulfilled", "unpaid", "open", "archived"] as const;
+export const ORDER_VIEWS = ["all", "unfulfilled", "unpaid", "disputes", "open", "archived"] as const;
 export type OrderView = (typeof ORDER_VIEWS)[number];
 
-/** Shopify's default order views (live `orderSavedSearches` definitions). */
+/**
+ * Shopify's default order views (live `orderSavedSearches` definitions), plus "disputes": orders with an open
+ * chargeback or inquiry, which the admin only shows as a banner on each order. `chargeback_status` needs no
+ * scope beyond read_orders; comma = OR (verified live 2026-11-26: SOL 8 needs_response + 3 under_review = 11).
+ */
 export const VIEW_QUERIES: Record<OrderView, string> = {
   all: "",
   unfulfilled: "status:open fulfillment_status:unshipped,partial",
   unpaid: "status:open financial_status:unpaid",
+  disputes: "chargeback_status:needs_response,under_review",
   open: "status:open",
   archived: "status:closed",
 };
@@ -130,7 +136,8 @@ export const ORDER_FILTER_PARAMS = [
   "from",
   "to",
 ] as const;
-export const ORDER_LIST_PARAMS = [...ORDER_FILTER_PARAMS, "view", "sort", "dir", "after", "before"] as const;
+/** `p` = the page number that travels with the cursor (components/ui/nav.tsx PAGE_INDEX_PARAM). */
+export const ORDER_LIST_PARAMS = [...ORDER_FILTER_PARAMS, "view", "sort", "dir", "after", "before", "p"] as const;
 
 export type OrderFilters = {
   view: OrderView;
@@ -359,6 +366,8 @@ export type OrderRow = {
   name: string;
   createdAt: string;
   cancelledAt: string | null;
+  /** Archived (or canceled): no longer waits for anything. */
+  closed: boolean;
   test: boolean;
   financialStatus: string | null;
   fulfillmentStatus: string;
@@ -380,13 +389,17 @@ export type OrdersPage = {
   pageInfo: PageInfo;
   /** Customer fields were redacted (protected customer data) or denied (missing read_customers). */
   customerRedacted: boolean;
+  /** When this cache entry was filled (ISO): the header's "Cập nhật 3 phút trước" next to Refresh. */
+  fetchedAt: string;
 };
 
 export type OrderCount = { count: number; precision: "EXACT" | "AT_LEAST" };
 
 /* ------------------------------------------------------------------ list */
 
-const PAGE_SIZE = 50;
+/** Orders per list page (the footer's "51–100" range is computed from it). */
+export const ORDERS_PAGE_SIZE = 50;
+const PAGE_SIZE = ORDERS_PAGE_SIZE;
 
 const ORDERS_LIST_QUERY = /* GraphQL */ `
   query OrdersList(
@@ -406,6 +419,7 @@ const ORDERS_LIST_QUERY = /* GraphQL */ `
         name
         createdAt
         cancelledAt
+        closed
         test
         displayFinancialStatus
         displayFulfillmentStatus
@@ -428,6 +442,7 @@ type RawListNode = {
   name: string;
   createdAt: string;
   cancelledAt: string | null;
+  closed: boolean;
   test: boolean;
   displayFinancialStatus: string | null;
   displayFulfillmentStatus: string;
@@ -490,6 +505,7 @@ export async function listOrders(storeId: string, args: ListOrdersArgs): Promise
           name: n.name,
           createdAt: n.createdAt,
           cancelledAt: n.cancelledAt,
+          closed: Boolean(n.closed),
           test: n.test,
           financialStatus: n.displayFinancialStatus,
           fulfillmentStatus: n.displayFulfillmentStatus,
@@ -505,6 +521,7 @@ export async function listOrders(storeId: string, args: ListOrdersArgs): Promise
         })),
         pageInfo: data.orders.pageInfo,
         customerRedacted: args.withCustomer && isCustomerError(errors),
+        fetchedAt: new Date().toISOString(),
       },
     };
   } catch (e) {
@@ -539,6 +556,229 @@ export async function countOrders(storeId: string, query: string): Promise<DataR
     result = { ok: false, error: toDataError(e) };
   }
   return settle(result, "shopifyLive");
+}
+
+/* ------------------------------------------------------------------ disputes (chargebacks / inquiries) */
+
+/**
+ * Shopify's DisputeStatus → the orders search's `chargeback_status:` value. The search needs only read_orders;
+ * `Order.disputes` (type + status of each dispute) needs read_shopify_payments_disputes, which the stores don't
+ * have yet — so lists and the order page work from the search, and use `Order.disputes` only when granted.
+ * Every status, open or closed: also the dispute rate's "disputed" search (overview.ts getStoreAttention).
+ */
+export const DISPUTE_SEARCH = {
+  NEEDS_RESPONSE: "needs_response",
+  UNDER_REVIEW: "under_review",
+  WON: "won",
+  LOST: "lost",
+  ACCEPTED: "accepted",
+  CHARGE_REFUNDED: "charge_refunded",
+} as const;
+export type DisputeStatus = keyof typeof DISPUTE_SEARCH;
+export type OpenDisputeStatus = "NEEDS_RESPONSE" | "UNDER_REVIEW";
+
+/** Scope that unlocks `Order.disputes` (pass `hasScope(ctx.status.scopes, DISPUTES_SCOPE)` to getOrderDisputes). */
+export const DISPUTES_SCOPE = "read_shopify_payments_disputes";
+
+/** Open disputes read per status: a store has a handful (SOL 11, Halo 14), so 50 covers any real page. */
+const OPEN_DISPUTES_MAX = 50;
+
+export type OpenDisputes = {
+  /** Numeric order id → status of its open dispute (red badge while the store must answer, amber while the bank reviews). */
+  byOrder: Record<string, OpenDisputeStatus>;
+  count: number;
+  /** More than OPEN_DISPUTES_MAX of one status: `count` is a lower bound. */
+  more: boolean;
+};
+
+const OPEN_DISPUTES_QUERY = /* GraphQL */ `
+  query OpenOrderDisputes($first: Int!, $needsResponse: String!, $underReview: String!) {
+    needsResponse: orders(first: $first, query: $needsResponse) { pageInfo { hasNextPage } nodes { legacyResourceId } }
+    underReview: orders(first: $first, query: $underReview) { pageInfo { hasNextPage } nodes { legacyResourceId } }
+  }
+`;
+
+type IdPage = { pageInfo: { hasNextPage: boolean }; nodes: { legacyResourceId: string | number }[] };
+
+/**
+ * Every order of the store with an open dispute (needs response / under review), independent of the list's
+ * filters — one small cached request shared by every list page: the "Tranh chấp" tab's count and the row badges.
+ * A separate query on purpose, so it can never break the list; callers treat a failure as "no badges".
+ */
+export async function getOpenDisputes(storeId: string): Promise<DataResult<OpenDisputes>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`);
+  let result: DataResult<OpenDisputes>;
+  try {
+    const { data } = await adminGraphql<{ needsResponse: IdPage | null; underReview: IdPage | null }>(storeId, OPEN_DISPUTES_QUERY, {
+      first: OPEN_DISPUTES_MAX,
+      needsResponse: `chargeback_status:${DISPUTE_SEARCH.NEEDS_RESPONSE}`,
+      underReview: `chargeback_status:${DISPUTE_SEARCH.UNDER_REVIEW}`,
+    });
+    const byOrder: Record<string, OpenDisputeStatus> = {};
+    for (const n of data.underReview?.nodes ?? []) byOrder[String(n.legacyResourceId)] = "UNDER_REVIEW";
+    // needs response wins if an order somehow has both (it is the one the store must act on)
+    for (const n of data.needsResponse?.nodes ?? []) byOrder[String(n.legacyResourceId)] = "NEEDS_RESPONSE";
+    result = {
+      ok: true,
+      data: {
+        byOrder,
+        count: Object.keys(byOrder).length,
+        more: Boolean(data.needsResponse?.pageInfo.hasNextPage || data.underReview?.pageInfo.hasNextPage),
+      },
+    };
+  } catch (e) {
+    result = { ok: false, error: toDataError(e) };
+  }
+  return settle(result, "shopifyLive");
+}
+
+export type OrderDispute = {
+  /** DisputeStatus (NEEDS_RESPONSE, UNDER_REVIEW, WON, LOST, ACCEPTED, CHARGE_REFUNDED). */
+  status: string;
+  /** CHARGEBACK | INQUIRY; null when only the search could be used (no read_shopify_payments_disputes). */
+  initiatedAs: string | null;
+};
+
+const ORDER_DISPUTES_QUERY = /* GraphQL */ `
+  query OrderDisputes($id: ID!) {
+    order(id: $id) { disputes { status initiatedAs } }
+  }
+`;
+
+const ORDER_DISPUTE_SEARCH_QUERY = /* GraphQL */ `
+  query OrderDisputeSearch(
+    $NEEDS_RESPONSE: String!
+    $UNDER_REVIEW: String!
+    $WON: String!
+    $LOST: String!
+    $ACCEPTED: String!
+    $CHARGE_REFUNDED: String!
+  ) {
+    NEEDS_RESPONSE: orders(first: 1, query: $NEEDS_RESPONSE) { nodes { id } }
+    UNDER_REVIEW: orders(first: 1, query: $UNDER_REVIEW) { nodes { id } }
+    WON: orders(first: 1, query: $WON) { nodes { id } }
+    LOST: orders(first: 1, query: $LOST) { nodes { id } }
+    ACCEPTED: orders(first: 1, query: $ACCEPTED) { nodes { id } }
+    CHARGE_REFUNDED: orders(first: 1, query: $CHARGE_REFUNDED) { nodes { id } }
+  }
+`;
+
+/** Open disputes first (the one to act on), then closed ones. */
+const DISPUTE_ORDER = Object.keys(DISPUTE_SEARCH);
+const byUrgency = (a: OrderDispute, b: OrderDispute) => DISPUTE_ORDER.indexOf(a.status) - DISPUTE_ORDER.indexOf(b.status);
+
+/**
+ * The disputes of one order (usually none), for the order page's "Tranh chấp" card and header badge.
+ * With read_shopify_payments_disputes (`withScope`): `Order.disputes` (status + chargeback/inquiry) in its own
+ * request; if that is denied or fails, or without the scope: one `id:<id> chargeback_status:<s>` search per status
+ * (status only). Never part of the order query, so a denied field can't take the order page down.
+ */
+export async function getOrderDisputes(storeId: string, id: string, withScope: boolean): Promise<DataResult<OrderDispute[]>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`, `order:${storeId}:${id}`);
+  let result: DataResult<OrderDispute[]>;
+  try {
+    if (!/^\d{1,20}$/.test(id)) result = { ok: true, data: [] };
+    else {
+      const direct = withScope ? await disputesOfOrder(storeId, id) : null;
+      result = { ok: true, data: (direct ?? (await disputesBySearch(storeId, id))).sort(byUrgency) };
+    }
+  } catch (e) {
+    result = { ok: false, error: toDataError(e) };
+  }
+  return settle(result, "shopifyLive");
+}
+
+/** `Order.disputes`, or null when it can't be read (denied scope, error) — the caller falls back to the search. */
+async function disputesOfOrder(storeId: string, id: string): Promise<OrderDispute[] | null> {
+  try {
+    const { data, errors } = await adminGraphql<{ order: { disputes: { status: string; initiatedAs: string | null }[] | null } | null }>(
+      storeId,
+      ORDER_DISPUTES_QUERY,
+      { id: orderGid(id) },
+    );
+    const list = data.order?.disputes;
+    if (!list || errors.length) return null;
+    return list.map((d) => ({ status: d.status, initiatedAs: d.initiatedAs ?? null }));
+  } catch {
+    return null;
+  }
+}
+
+async function disputesBySearch(storeId: string, id: string): Promise<OrderDispute[]> {
+  const variables = Object.fromEntries(Object.entries(DISPUTE_SEARCH).map(([status, value]) => [status, `id:${id} chargeback_status:${value}`]));
+  const { data } = await adminGraphql<Record<DisputeStatus, { nodes: { id: string }[] } | null>>(storeId, ORDER_DISPUTE_SEARCH_QUERY, variables);
+  return (Object.keys(DISPUTE_SEARCH) as DisputeStatus[])
+    .filter((status) => (data[status]?.nodes.length ?? 0) > 0)
+    .map((status) => ({ status, initiatedAs: null }));
+}
+
+/* ------------------------------------------------------------------ paid orders waiting too long for fulfillment */
+
+/** A paid order still unfulfilled this many shop-local calendar days after it was placed is "stale". */
+export const STALE_UNFULFILLED_DAYS = 3;
+
+/**
+ * Shopify search for stale orders: the Unfulfilled view's terms (open, unshipped or partly shipped), paid, created
+ * before the start of `today − (days − 1)` in the shop's time zone — i.e. on `today − days` or earlier, the same
+ * calendar-day count as the list's age chip.
+ */
+export function staleUnfulfilledSearch(today: string, timeZone: string, days = STALE_UNFULFILLED_DAYS): string {
+  return `${VIEW_QUERIES.unfulfilled} financial_status:paid created_at:<'${zonedDayStartISO(addDays(today, -(days - 1)), timeZone)}'`;
+}
+
+export type StaleUnfulfilled = {
+  count: number;
+  precision: "EXACT" | "AT_LEAST";
+  /** Shop-local day ("YYYY-MM-DD") of the oldest one; null when there are none. */
+  oldestDay: string | null;
+};
+
+const STALE_UNFULFILLED_QUERY = /* GraphQL */ `
+  query StaleUnfulfilled($query: String!) {
+    ordersCount(query: $query, limit: 10000) { count precision }
+    orders(first: 1, sortKey: CREATED_AT, query: $query) { nodes { createdAt } }
+  }
+`;
+
+/**
+ * How many paid orders have waited STALE_UNFULFILLED_DAYS or more for fulfillment, and the day of the oldest
+ * (one request; read_orders only). For the Unfulfilled tab's banner and the home page's to-do column; link to
+ * them with staleUnfulfilledParams.
+ */
+export async function getStaleUnfulfilled(storeId: string, timeZone: string, today: string): Promise<DataResult<StaleUnfulfilled>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`);
+  let result: DataResult<StaleUnfulfilled>;
+  if (!isValidYmd(today)) {
+    result = { ok: false, error: { code: "invalid_range", message: `Invalid date ${today}` } };
+    return settle(result, "shopifyLive");
+  }
+  try {
+    const { data, errors } = await adminGraphql<{ ordersCount: OrderCount | null; orders: { nodes: { createdAt: string }[] } | null }>(
+      storeId,
+      STALE_UNFULFILLED_QUERY,
+      { query: staleUnfulfilledSearch(today, timeZone) },
+    );
+    const c = data.ordersCount;
+    const oldest = data.orders?.nodes[0]?.createdAt;
+    result = c
+      ? { ok: true, data: { count: c.count, precision: c.precision, oldestDay: oldest ? todayInZone(timeZone, new Date(oldest)) : null } }
+      : { ok: false, error: { code: "graphql_error", message: errors[0]?.message ?? "ordersCount returned no data" } };
+  } catch (e) {
+    result = { ok: false, error: toDataError(e) };
+  }
+  return settle(result, "shopifyLive");
+}
+
+/**
+ * Orders-list URL params that show exactly the stale orders, oldest first — only params the list already has
+ * (view, payment, sort, dir, range=custom&from&to). E.g. `${base}/orders?${new URLSearchParams(staleUnfulfilledParams(s.oldestDay, today))}`.
+ */
+export function staleUnfulfilledParams(oldestDay: string, today: string, days = STALE_UNFULFILLED_DAYS): Record<string, string> {
+  const to = addDays(today, -days);
+  return { view: "unfulfilled", payment: "paid", sort: "created_at", dir: "asc", range: "custom", from: oldestDay < to ? oldestDay : to, to };
 }
 
 /* ------------------------------------------------------------------ detail */
@@ -760,6 +1000,8 @@ export type OrderDetail = {
   risk: { recommendation: string | null; assessments: { riskLevel: string; provider: string | null }[] };
   /** Some protected customer fields came back null with an error (PCD) or the scope is missing. */
   customerRedacted: boolean;
+  /** When this cache entry was filled (ISO): "Cập nhật 3 phút trước" in the page header. */
+  fetchedAt: string;
 };
 
 type RawDetail = {
@@ -862,10 +1104,10 @@ async function loadOrder(storeId: string, id: string, withCustomer: boolean, wit
   const o = data.order;
   if (!o) return missing;
 
-  return { ok: true, data: toOrderDetail(o, errors, withCustomer) };
+  return { ok: true, data: { ...toOrderDetail(o, errors, withCustomer), fetchedAt: new Date().toISOString() } };
 }
 
-function toOrderDetail(o: NonNullable<RawDetail["order"]>, errors: GraphqlError[], withCustomer: boolean): OrderDetail {
+function toOrderDetail(o: NonNullable<RawDetail["order"]>, errors: GraphqlError[], withCustomer: boolean): Omit<OrderDetail, "fetchedAt"> {
   return {
     id: String(o.legacyResourceId ?? gidToId(o.id)),
     name: o.name,

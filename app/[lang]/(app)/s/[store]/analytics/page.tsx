@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import { Suspense, type ReactNode } from "react";
 import {
+  AnalyticsLoadNotice,
   AnalyticsNotices,
   AttributedSalesCard,
   AverageOrderValueCard,
   ConversionBreakdownCard,
   ConversionOverTimeCard,
   CustomersCard,
+  DisputeRateTile,
   KpiTile,
   LastRefreshed,
   SalesBreakdownCard,
@@ -23,18 +25,21 @@ import {
 } from "@/components/analytics/cards";
 import type { AnalyticsEnv } from "@/components/analytics/format";
 import { GranularitySelect } from "@/components/analytics/granularity-select";
-import { ChartCardSkeleton, KpiSkeleton } from "@/components/analytics/ui";
+import { ChartCardSkeleton, KpiRowSkeleton, KpiSkeleton } from "@/components/analytics/ui";
 import { RefreshButton } from "@/components/client/refresh-button";
 import { PendingArea } from "@/components/client/url-state";
 import { DateRangeControl } from "@/components/date-range-control";
 import { FeatureUnavailable, StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { Page, Skeleton } from "@/components/ui/primitives";
-import { formatRangeLabel, rangeParamsFrom, resolveRange, type Granularity } from "@/lib/date-range";
+import { formatRangeLabel, isValidYmd, rangeParamsFrom, resolveRange, type Granularity } from "@/lib/date-range";
+import { formatCalendarDate } from "@/lib/format";
+import { fmt } from "@/lib/i18n/config";
 import { analyticsMessages } from "@/lib/i18n/messages/analytics";
 import { common } from "@/lib/i18n/messages/common";
 import { statusMessages } from "@/lib/i18n/messages/status";
 import { allowedGranularities, analyticsRange } from "@/lib/shopify/analytics";
+import { disputeRateDays } from "@/lib/shopify/overview";
 import { loadStoreContext } from "@/lib/store-context";
 
 /**
@@ -45,6 +50,8 @@ import { loadStoreContext } from "@/lib/store-context";
  *
  * The page is synchronous (static shell); everything that reads params/cookies streams inside <Suspense>.
  * Each KPI tile and card has its own boundary and its own cached ShopifyQL query, so they stream independently.
+ * The queries of one store go through a small queue (lib/shopify/shopifyql.ts), KPI series first; cards that still
+ * fail show "—" and one notice above them (AnalyticsLoadNotice) explains it and offers "Try again".
  */
 export async function generateMetadata({ params }: PageProps<"/[lang]/s/[store]/analytics">): Promise<Metadata> {
   const { lang, store } = await params;
@@ -69,13 +76,24 @@ async function AnalyticsView({ params, searchParams }: Pick<PageProps<"/[lang]/s
   if (!ctx.status.ok) return <StoreNotReady ctx={ctx} title={t.title} />;
   if (!ctx.status.features.reports) {
     return (
-      <Page title={t.title} subtitle={ctx.name}>
+      <Page title={t.title}>
         <FeatureUnavailable title={t.featureTitle} message={statusMessages[ctx.lang].featureReports} />
       </Page>
     );
   }
 
-  const range = resolveRange(rangeParamsFrom(sp), ctx.timeZone, new Date());
+  const requested = rangeParamsFrom(sp);
+  const range = resolveRange(requested, ctx.timeZone, new Date());
+  // resolveRange caps a custom range at 3 years (counted back from its end): say so instead of silently showing less
+  const requestedFrom =
+    range.preset === "custom" && isValidYmd(requested.from) && isValidYmd(requested.to)
+      ? requested.from <= requested.to
+        ? requested.from
+        : requested.to
+      : null;
+  const clampedFrom = requestedFrom && requestedFrom < range.from ? requestedFrom : null;
+  // without read_all_orders Shopify only counts the last 60 days of orders (see disputeRateDays)
+  const disputeDays = disputeRateDays(ctx.status.features.allOrders);
   const granularityParam = Array.isArray(sp.granularity) ? sp.granularity[0] : sp.granularity;
   const qr = analyticsRange(range, ctx.timeZone, granularityParam);
   const env: AnalyticsEnv = {
@@ -105,7 +123,7 @@ async function AnalyticsView({ params, searchParams }: Pick<PageProps<"/[lang]/s
       actions={<RefreshButton storeId={ctx.storeId} label={common[ctx.lang].refresh} pendingLabel={common[ctx.lang].refreshing} />}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <DateRangeControl lang={ctx.lang} range={range} today={range.today} withComparison />
+        <DateRangeControl lang={ctx.lang} range={range} today={range.today} withComparison timeZone={ctx.timeZone} />
         <GranularitySelect
           key={qr.granularity}
           value={qr.granularity}
@@ -113,10 +131,17 @@ async function AnalyticsView({ params, searchParams }: Pick<PageProps<"/[lang]/s
           label={t.groupBy}
           options={allowedGranularities(range.days, range.granularity).map((v) => ({ value: v, label: granularityLabels[v] }))}
         />
+        {clampedFrom ? (
+          // last line of the row, also on phones where the store-time label moves to the end (order-last)
+          <p className="w-full text-xs text-subdued max-sm:order-last">{fmt(t.rangeClamped, { from: formatCalendarDate(clampedFrom, ctx.lang) })}</p>
+        ) : null}
       </div>
 
       <Suspense fallback={null}>
         <AnalyticsNotices {...props} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <AnalyticsLoadNotice {...props} domain={ctx.store.domain} />
       </Suspense>
 
       <PendingArea className="flex flex-col gap-4">
@@ -127,13 +152,19 @@ async function AnalyticsView({ params, searchParams }: Pick<PageProps<"/[lang]/s
                 <KpiTile {...props} metric={metric} />
               </Suspense>
             ))}
+            <Suspense fallback={<KpiRowSkeleton />}>
+              <DisputeRateTile env={env} days={disputeDays} />
+            </Suspense>
           </div>
         </section>
 
         {/*
           Two columns from lg. Cards keep their own height (items-start) instead of stretching to the row's
           tallest card, so a short list never ends in a block of empty white. Within each topic (sales, then
-          sessions) cards are paired by similar height: charts with charts, short lists with short lists.
+          sessions) cards are paired by similar height: charts with charts, short lists with short lists (the
+          product list is capped at 8 + "Other" to match the 10-row attribution table next to it). One DOM order
+          on purpose: two independent columns would line up better but put every right-hand card after all the
+          left-hand ones on phones.
         */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
           {card(<TotalSalesOverTimeCard {...props} />)}
@@ -170,6 +201,7 @@ function AnalyticsSkeleton() {
         {Array.from({ length: 6 }, (_, i) => (
           <KpiSkeleton key={i} />
         ))}
+        <KpiRowSkeleton />
       </div>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {Array.from({ length: 4 }, (_, i) => (

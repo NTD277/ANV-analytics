@@ -3,11 +3,14 @@ import { notFound } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { ProductGallery } from "@/components/client/product-gallery";
 import { RefreshButton } from "@/components/client/refresh-button";
+import { UpdatedAt } from "@/components/client/updated-at";
+import { shopifyAdminUrl } from "@/components/orders/admin-url";
 import { backFromProductHref } from "@/components/orders/back-link";
 import { DataError, StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { IconExternal } from "@/components/ui/icons";
 import { Badge, Banner, Card, cx, iconOnlyBelowSm, labelBelowSm, LinkButton, Page, Skeleton, SkeletonCard, Td, Th, type BadgeTone } from "@/components/ui/primitives";
+import { StoreTimeZone } from "@/components/ui/time-zone";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
@@ -87,13 +90,13 @@ async function ProductView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[
     return (
       <Page title={t.title} backHref={backHref} actions={refresh}>
         <Card padded={false}>
-          <DataError error={res.error} lang={lang} />
+          <DataError error={res.error} lang={lang} storeId={ctx.storeId} />
         </Card>
       </Page>
     );
   }
   const p = res.data;
-  const adminUrl = `https://${ctx.store.domain}/admin/products/${p.id}`;
+  const adminUrl = shopifyAdminUrl(ctx.store.domain, `products/${p.id}`);
 
   return (
     <Page
@@ -104,7 +107,11 @@ async function ProductView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
           <Badge tone={STATUS_TONE[p.status] ?? "neutral"}>{statusLabel(t, p.status)}</Badge>
           {[p.vendor, p.productType].filter(Boolean).length ? <span>{[p.vendor, p.productType].filter(Boolean).join(" · ")}</span> : null}
-          <span className="text-faint">{t.readOnly}</span>
+          <span className="text-subdued">{t.readOnly}</span>
+          {/* created / updated / published below are in the store's time zone */}
+          <StoreTimeZone timeZone={ctx.timeZone} lang={lang} at={p.updatedAt} />
+          {/* how old this read of the product is (cache fill), next to Refresh */}
+          <UpdatedAt at={p.fetchedAt} lang={lang} timeZone={ctx.timeZone} className="text-xs" />
         </div>
       }
       actions={
@@ -292,7 +299,7 @@ function VariantsCard({ p, lang }: { p: ProductDetail; lang: Locale }) {
   const currency = p.priceMin?.currencyCode ?? "USD";
   const money = (v: string | null) => (v == null ? "—" : formatMoney(v, currency, lang));
   const stock = (v: ProductVariant) => {
-    if (v.tracked === false || v.inventoryQuantity == null) return <span className="text-faint">{t.notTracked}</span>;
+    if (v.tracked === false || v.inventoryQuantity == null) return <span className="text-subdued">{t.notTracked}</span>;
     if (v.inventoryQuantity <= 0) return <span className="text-negative">{formatNumber(v.inventoryQuantity, lang)}</span>;
     return formatNumber(v.inventoryQuantity, lang);
   };

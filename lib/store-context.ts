@@ -24,6 +24,8 @@ export type StoreContext = {
  * Validates the session, the language and the store id, and loads the (cached) eligibility status.
  * Reads cookies → call it inside a <Suspense> boundary (never at the top level of a page/layout).
  * Deduplicated per request with React.cache.
+ * A store id that isn't configured (old bookmark, removed store) → notFound(): the app's 404 page
+ * (app/[lang]/(app)/not-found.tsx), inside the app layout, with a link back to all stores.
  */
 export const loadStoreContext = cache(async (langParam: string, storeId: string): Promise<StoreContext> => {
   if (!isLocale(langParam)) notFound();

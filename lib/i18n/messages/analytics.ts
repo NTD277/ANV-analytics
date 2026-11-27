@@ -7,6 +7,11 @@ export const analyticsMessages = defineMessages({
     keyMetrics: "Key metrics",
     lastRefreshed: "Last refreshed: {time}",
     groupBy: "Group by",
+    rangeClamped: "Up to 3 years – shortened from {from}",
+    loadThrottledTitle: "Shopify is rate limiting requests – some cards didn't load",
+    loadThrottledBody: "Those cards show “—” for now. Try again in a few seconds: only the missing cards are reloaded.",
+    loadFailedTitle: "Some cards didn't load",
+    loadFailedBody: "Those cards show “—” with the reason.",
     hourly: "Hourly",
     daily: "Daily",
     weekly: "Weekly",
@@ -41,7 +46,8 @@ export const analyticsMessages = defineMessages({
     sessionsConverted: "Sessions converted",
     netSalesAttributed: "Net sales",
 
-    // definitions (tooltips)
+    // definitions (tap ⓘ next to a title)
+    definitionOf: "Definition: {metric}",
     grossSalesInfo: "Product prices multiplied by quantities ordered, before discounts, returns, taxes, shipping, duties and fees.",
     returningCustomerRateInfo: "Share of customers in this period who had ordered before.",
     ordersFulfilledInfo: "Orders counted once when they were fulfilled in this period.",
@@ -78,6 +84,15 @@ export const analyticsMessages = defineMessages({
     salesBySocial: "Total sales by social referrer",
     salesAttributed: "Sales attributed to marketing",
     customersOverTime: "New vs returning customers",
+
+    // dispute rate (Admin API order counts, not ShopifyQL)
+    disputeRate: "{days}-day dispute rate",
+    disputeRateInfo:
+      "Orders created in the last {days} days that got a chargeback in any status (open, under review, won, lost, accepted or refunded), divided by all orders created in those days. It doesn't follow the date range above. From {warn} it needs watching, from {high} it is high: card networks and Shopify Payments may then hold a reserve or payouts. Disputes on the newest orders are still coming in, so the real rate is at least this.",
+    disputeCounts: "{disputed} of {total} orders · since {since}",
+    disputeWatch: "Watch",
+    disputeHigh: "High",
+    disputeNoOrders: "No orders in the last {days} days",
 
     // labels
     other: "Other",
@@ -130,6 +145,11 @@ export const analyticsMessages = defineMessages({
     keyMetrics: "Chỉ số chính",
     lastRefreshed: "Làm mới lần cuối: {time}",
     groupBy: "Nhóm theo",
+    rangeClamped: "Tối đa 3 năm – đã rút gọn từ {from}",
+    loadThrottledTitle: "Shopify đang giới hạn tốc độ – một số thẻ chưa tải được",
+    loadThrottledBody: "Các thẻ đó tạm hiện “—”. Bấm Thử lại sau vài giây: chỉ các thẻ còn thiếu được tải lại.",
+    loadFailedTitle: "Một số thẻ chưa tải được",
+    loadFailedBody: "Các thẻ đó hiện “—” kèm lý do.",
     hourly: "Theo giờ",
     daily: "Theo ngày",
     weekly: "Theo tuần",
@@ -163,6 +183,7 @@ export const analyticsMessages = defineMessages({
     sessionsConverted: "Phiên đã chuyển đổi",
     netSalesAttributed: "Doanh số thuần",
 
+    definitionOf: "Định nghĩa: {metric}",
     grossSalesInfo: "Giá sản phẩm nhân số lượng đặt, chưa trừ giảm giá, hàng trả lại và chưa cộng thuế, phí vận chuyển, thuế nhập khẩu, phí khác.",
     returningCustomerRateInfo: "Tỷ lệ khách hàng trong kỳ đã từng đặt hàng trước đó.",
     ordersFulfilledInfo: "Số đơn hàng được xử lý (giao cho vận chuyển) trong kỳ, mỗi đơn tính một lần.",
@@ -198,6 +219,14 @@ export const analyticsMessages = defineMessages({
     salesBySocial: "Tổng doanh số theo nguồn mạng xã hội",
     salesAttributed: "Doanh số từ hoạt động tiếp thị",
     customersOverTime: "Khách hàng mới và khách quay lại",
+
+    disputeRate: "Tỷ lệ tranh chấp {days} ngày",
+    disputeRateInfo:
+      "Số đơn được tạo trong {days} ngày gần nhất có bồi hoàn (chargeback) ở bất kỳ trạng thái nào – đang mở, đang xem xét, thắng, thua, đã chấp nhận hoặc đã hoàn tiền – chia cho tổng số đơn được tạo trong những ngày đó. Không theo khoảng ngày đã chọn ở trên. Từ {warn} cần theo dõi, từ {high} là cao: mạng thẻ và Shopify Payments có thể giữ tiền dự phòng hoặc tạm giữ khoản thanh toán. Tranh chấp của các đơn mới nhất vẫn đang về, nên tỷ lệ thật ít nhất bằng con số này.",
+    disputeCounts: "{disputed} / {total} đơn hàng · từ {since}",
+    disputeWatch: "Cần theo dõi",
+    disputeHigh: "Cao",
+    disputeNoOrders: "Không có đơn hàng trong {days} ngày gần nhất",
 
     other: "Khác",
     none: "(không có)",

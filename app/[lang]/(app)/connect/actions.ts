@@ -7,6 +7,7 @@ import { assertSession } from "@/lib/auth/require";
 import { fmt, isLocale, type Locale } from "@/lib/i18n/config";
 import { statusMessages } from "@/lib/i18n/messages/status";
 import { connectMessages } from "@/lib/i18n/messages/stores";
+import { paypalCredsTag } from "@/lib/paypal/reporting";
 import { adminGraphqlWithToken, deniedField, forgetToken, ShopifyError, testCredentials } from "@/lib/shopify/client";
 import { hasScope, RECOMMENDED_SCOPES } from "@/lib/shopify/status";
 import {
@@ -17,6 +18,7 @@ import {
   removeStore,
   storeIdFromDomain,
   upsertStore,
+  type StoreConfig,
 } from "@/lib/stores/repository";
 
 /**
@@ -101,12 +103,27 @@ function scrub(text: string, secrets: string[]): string {
   return out.slice(0, 300);
 }
 
+/**
+ * A store's credentials changed (saved, removed): what is cached under its PayPal account and kept through every
+ * Refresh (the hold schedule, paypalCredsTag) is read again. The account is the store's own or its shared one's lead —
+ * and any store of that group may lead it now. `store:<id>` (the rest) is the caller's.
+ */
+function expirePaypalCredentials(...stores: (StoreConfig | null)[]): void {
+  const ids = new Set<string>();
+  for (const s of stores) {
+    if (!s) continue;
+    ids.add(s.id);
+    if (s.paypalAccount) for (const id of [s.paypalAccount.lead, ...s.paypalAccount.stores]) ids.add(id);
+  }
+  for (const id of ids) updateTag(paypalCredsTag(id));
+}
+
 function shopifyErrorText(e: unknown, lang: Locale, stage: "token" | "probe"): { message: string; detail: string | null } {
   const st = statusMessages[lang] as Record<string, string>;
   const t = connectMessages[lang];
   if (e instanceof ShopifyError) {
     const raw = e.message || null;
-    if (e.code === "http_error" || e.code === "unauthorized") {
+    if (e.code === "http_error" || e.code === "unauthorized" || e.code === "shop_inactive" || e.code === "shop_forbidden") {
       if (e.status === 402) return { message: t.http402, detail: raw };
       if (e.status === 403) return { message: t.http403, detail: raw };
       if (e.status === 423) return { message: t.http423, detail: raw };
@@ -360,9 +377,11 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
   if (paypalEmail && !normalizeEmail(paypalEmail)) return { error: t.invalidPaypalEmail };
   if (Boolean(ppId) !== Boolean(ppSecret)) return { error: t.paypalIncomplete };
 
-  let id: string;
+  // the PayPal account it used until now (it may stop leading a shared one); a read error is upsertStore's to report
+  const previous = await getStore(storeIdFromDomain(domain)).catch(() => null);
+  let saved: StoreConfig;
   try {
-    const saved = await upsertStore({
+    saved = await upsertStore({
       domain,
       label: field(formData, "label", 100),
       loginEmail,
@@ -371,7 +390,6 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
       clientSecret,
       paypal: ppId && ppSecret ? { clientId: ppId, clientSecret: ppSecret, sandbox: formData.get("paypalSandbox") === "on" } : null,
     });
-    id = saved.id;
   } catch (e) {
     const code = e instanceof Error ? e.message : String(e);
     if (code === "ENV_MANAGED") return { error: t.saveEnvManaged };
@@ -380,8 +398,10 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
     return { error: fmt(t.saveFailed, { message: scrub(code, [clientSecret, ppSecret]) }) };
   }
 
+  const id = saved.id;
   forgetToken(id); // never reuse a token minted with the previous credentials
   updateTag(`store:${id}`); // drop a cached "not ready" status from earlier credentials
+  expirePaypalCredentials(previous, saved); // …and a hold schedule read with the previous PayPal credentials
   redirect(`/${lang}/s/${id}/orders`);
 }
 
@@ -395,5 +415,6 @@ export async function removeSavedStore(formData: FormData): Promise<void> {
   await removeStore(id);
   forgetToken(id);
   updateTag(`store:${id}`);
+  expirePaypalCredentials(store);
   refresh();
 }

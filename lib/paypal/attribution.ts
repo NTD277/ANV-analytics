@@ -4,7 +4,7 @@ import { addDays } from "@/lib/date-range";
 import { adminGraphql } from "@/lib/shopify/client";
 import { settle, toDataError, type DataResult } from "@/lib/shopify/result";
 import { getStore, isPaypalShared, type StoreConfig } from "@/lib/stores/repository";
-import { getPaypalTransactions, type PaypalActivity, type PaypalTxn } from "./reporting";
+import { getPaypalTransactions, type CachedPaypalActivity, type PaypalTxn } from "./reporting";
 
 /**
  * One PayPal account used by several stores (lib/stores/repository.ts linkPaypalAccounts): which of the account's
@@ -108,7 +108,7 @@ export function ownTransactions(rows: PaypalTxn[], payments: Record<string, Orde
   return rows.filter((r) => r.invoiceId != null && Object.hasOwn(payments, r.invoiceId));
 }
 
-export type StorePaypalActivity = PaypalActivity & {
+export type StorePaypalActivity = CachedPaypalActivity & {
   /** The view actually shown ("store" only when the account is shared). */
   view: PaypalView;
   /** Stores sharing the account (this one included), null when it isn't shared. */

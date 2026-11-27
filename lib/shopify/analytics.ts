@@ -1,5 +1,5 @@
 import "server-only";
-import { cacheTag } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
 import { cache } from "react";
 import {
   addDays,
@@ -18,7 +18,8 @@ import { num, ql, runShopifyQL, type QlTable } from "./shopifyql";
 /**
  * Analytics overview (Shopify admin → Analytics) powered by ShopifyQL.
  *
- * Every card = one cached function (`'use cache'`, cacheLife shopifyReport, tags store:<id> + analytics:<id>)
+ * Every card = one cached function (`'use cache'`, cacheLife shopifyReport — 5 min for a range that includes today,
+ * see SHOPIFY_TODAY — tags store:<id> + analytics:<id>)
  * whose ShopifyQL string is built from a normalized, primitive-only `QlRangeArgs`. The query strings match
  * the ones validated live against API 2026-10 (see the final report). Results are parsed by COLUMN NAME into
  * plain JSON. Failures are RETURNED as { ok: false, error: { code, message } } (cached briefly with
@@ -40,6 +41,8 @@ export type QlRangeArgs = {
   compare: ComparePreset;
   granularity: Granularity;
   timeZone: string;
+  /** The range ends today (shop timezone): its numbers still move, so it is cached for 5 min, not 15 (SHOPIFY_TODAY). */
+  includesToday: boolean;
 };
 
 /** Granularities that keep the bucket count reasonable for a range of `days` days. */
@@ -65,6 +68,7 @@ export function analyticsRange(range: ResolvedRange, timeZone: string, granulari
     compare: range.compare,
     granularity,
     timeZone,
+    includesToday: range.includesToday,
   };
 }
 
@@ -76,7 +80,8 @@ function validArgs(qr: QlRangeArgs): boolean {
     isValidYmd(qr.from) &&
     isValidYmd(qr.to) &&
     (COMPARE_PRESETS as readonly string[]).includes(qr.compare) &&
-    GRANULARITIES.includes(qr.granularity)
+    GRANULARITIES.includes(qr.granularity) &&
+    typeof qr.includesToday === "boolean"
   );
 }
 
@@ -131,8 +136,10 @@ export const analyticsQueries = {
   salesBreakdown: (qr: QlRangeArgs) => `FROM sales SHOW ${BREAKDOWN_METRICS.join(", ")}${withClause(qr, false)} ${qr.qlRange}${compareClause(qr)}`,
   salesByChannel: (qr: QlRangeArgs) =>
     `FROM sales SHOW total_sales, orders GROUP BY sales_channel${withClause(qr, true)} ${qr.qlRange}${compareClause(qr)} ORDER BY total_sales DESC LIMIT 10`,
+  // TOP 8 (+ "Other"): the card sits next to "Sales attributed to marketing" (10 table rows); with 10 bars it ran
+  // ~150 px longer and left a hole under its neighbour.
   salesByProduct: (qr: QlRangeArgs) =>
-    `FROM sales SHOW total_sales GROUP BY TOP 10 product_title${withClause(qr, true)} ${qr.qlRange}${compareClause(qr)} ORDER BY total_sales DESC`,
+    `FROM sales SHOW total_sales GROUP BY TOP 8 product_title${withClause(qr, true)} ${qr.qlRange}${compareClause(qr)} ORDER BY total_sales DESC`,
   sessionsByDevice: (qr: QlRangeArgs) =>
     `FROM sessions SHOW sessions ${HUMAN} GROUP BY session_device_type${withClause(qr, true)} ${qr.qlRange}${compareClause(qr)} ORDER BY sessions DESC LIMIT 10`,
   sessionsByCountry: (qr: QlRangeArgs) =>
@@ -300,20 +307,32 @@ function parseTotals(table: QlTable, ref: string | null, metrics: readonly strin
 /* ------------------------------------------------------------------ fetching */
 
 /**
+ * Lifetime of a range that includes today. Home and the Orders strip refresh "today" every 60 s (shopifyLive), but
+ * one Analytics view is about 12 ShopifyQL queries, and at 60 s every open "today" tab would send that each minute
+ * to a store that already gets throttled. 5 min keeps Analytics at most 5 min behind them (the page shows its age).
+ */
+const SHOPIFY_TODAY = { stale: 60, revalidate: 300, expire: 900 } as const;
+
+/**
  * Run one ShopifyQL query and parse it. Never throws: query errors (parse errors, refused scope, PCD …)
  * and transport errors become DataError. Must be called from inside a 'use cache' scope (sets cacheLife).
+ * `priority`: the series behind the KPI tiles (above the fold) jump the store's ShopifyQL queue (see runShopifyQL).
  */
-async function load<T>(storeId: string, qr: QlRangeArgs, query: string, parse: (table: QlTable) => T): Promise<DataResult<T>> {
+async function load<T>(storeId: string, qr: QlRangeArgs, query: string, parse: (table: QlTable) => T, priority = false): Promise<DataResult<T>> {
   let result: DataResult<T>;
   try {
     if (!validArgs(qr)) {
       result = { ok: false, error: { code: "invalid_range", message: "Invalid analytics range" } };
     } else {
-      const { q } = await runShopifyQL(storeId, { q: query });
+      const { q } = await runShopifyQL(storeId, { q: query }, { priority });
       result = q.ok ? { ok: true, data: parse(q.table) } : { ok: false, error: { code: q.code ?? "graphql_error", message: q.error } };
     }
   } catch (e) {
     result = { ok: false, error: toDataError(e) };
+  }
+  if (result.ok && qr.includesToday) {
+    cacheLife(SHOPIFY_TODAY);
+    return result;
   }
   return settle(result, "shopifyReport");
 }
@@ -323,19 +342,19 @@ const tags = (storeId: string) => cacheTag(`store:${storeId}`, `analytics:${stor
 export async function fetchSalesSeries(storeId: string, qr: QlRangeArgs): Promise<DataResult<SeriesData>> {
   "use cache";
   tags(storeId);
-  return load(storeId, qr, analyticsQueries.salesSeries(qr), (t) => parseSeries(t, qr, SALES_SERIES_METRICS));
+  return load(storeId, qr, analyticsQueries.salesSeries(qr), (t) => parseSeries(t, qr, SALES_SERIES_METRICS), true);
 }
 
 export async function fetchFulfillmentSeries(storeId: string, qr: QlRangeArgs): Promise<DataResult<SeriesData>> {
   "use cache";
   tags(storeId);
-  return load(storeId, qr, analyticsQueries.fulfillmentSeries(qr), (t) => parseSeries(t, qr, FULFILLMENT_SERIES_METRICS));
+  return load(storeId, qr, analyticsQueries.fulfillmentSeries(qr), (t) => parseSeries(t, qr, FULFILLMENT_SERIES_METRICS), true);
 }
 
 export async function fetchSessionsSeries(storeId: string, qr: QlRangeArgs): Promise<DataResult<SeriesData>> {
   "use cache";
   tags(storeId);
-  return load(storeId, qr, analyticsQueries.sessionsSeries(qr), (t) => parseSeries(t, qr, SESSIONS_SERIES_METRICS));
+  return load(storeId, qr, analyticsQueries.sessionsSeries(qr), (t) => parseSeries(t, qr, SESSIONS_SERIES_METRICS), true);
 }
 
 export async function fetchSalesBreakdown(storeId: string, qr: QlRangeArgs): Promise<DataResult<TotalsData>> {

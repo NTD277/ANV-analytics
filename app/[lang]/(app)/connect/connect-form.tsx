@@ -92,7 +92,7 @@ const inputClass = (invalid?: boolean) =>
   cx(
     "h-8 w-full rounded-lg border bg-surface px-3 text-[13px] text-ink outline-none placeholder:text-faint",
     "focus:border-accent focus:ring-2 focus:ring-accent/20",
-    invalid ? "border-negative" : "border-line-strong",
+    invalid ? "border-negative" : "border-input-border",
   );
 
 function Field({

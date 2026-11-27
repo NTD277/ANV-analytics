@@ -1,19 +1,38 @@
+import type { ReactNode } from "react";
 import { TransitionLink } from "@/components/client/filters";
+import { ViewTabsNav } from "@/components/client/view-tabs-nav";
+import { formatNumber } from "@/lib/format";
+import { fmt, type Locale } from "@/lib/i18n/config";
+import { common } from "@/lib/i18n/messages/common";
 import { IconChevronLeft, IconChevronRight } from "./icons";
-import { cx } from "./primitives";
+import { cx, localeOfHref } from "./primitives";
+
+/** Search params as Next passes them to a page. */
+type SearchParams = Record<string, string | string[] | undefined>;
+
+/**
+ * URL param holding the 1-based page number of a cursor-paginated list, next to its cursor (`after` / `before`):
+ * the footer can say "51–100", and "previous" from page 2 is the plain list URL instead of `?before=<cursor>`.
+ * It belongs to the cursor: client filter changes drop it with the cursor (PAGINATION_KEYS in url-state.tsx), and
+ * `hrefWith` drops it whenever an update clears both `after` and `before` (view tabs, sort links).
+ */
+export const PAGE_INDEX_PARAM = "p";
 
 /**
  * Builds an href from the current search params with some keys replaced/removed.
- * Server-side counterpart of `useUrlState().setParams`.
+ * Server-side counterpart of `useUrlState().setParams`. An update that clears both cursors (`after: null,
+ * before: null`) also drops the page number (`p`) unless it sets one itself.
  */
 export function hrefWith(
   pathname: string,
-  current: Record<string, string | string[] | undefined>,
+  current: SearchParams,
   updates: Record<string, string | string[] | null | undefined>,
 ): string {
+  const dropsCursor =
+    ("after" in updates || "before" in updates) && !updates.after && !updates.before && !(PAGE_INDEX_PARAM in updates);
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(current)) {
-    if (k in updates || v == null) continue;
+    if (k in updates || v == null || (dropsCursor && k === PAGE_INDEX_PARAM)) continue;
     if (Array.isArray(v)) v.forEach((x) => sp.append(k, x));
     else sp.set(k, v);
   }
@@ -26,15 +45,22 @@ export function hrefWith(
   return qs ? `${pathname}?${qs}` : pathname;
 }
 
-/** Shopify-style view tabs ("All", "Unfulfilled", "Unpaid" …) rendered as transition links. */
-export function ViewTabs({ tabs }: { tabs: { label: string; href: string; active: boolean }[] }) {
+/**
+ * Shopify-style view tabs ("All", "Unfulfilled", "Unpaid" …) rendered as transition links. A tab click adds a
+ * history entry, so Back returns to the previous tab. `label` names the tab bar (default: common.views in the
+ * language of the tabs' links). On a phone the bar scrolls sideways and starts on the active tab (ViewTabsNav).
+ */
+export function ViewTabs({ tabs, label }: { tabs: { label: string; href: string; active: boolean }[]; label?: string }) {
   return (
-    <nav className="flex gap-1 overflow-x-auto px-2 pt-2 pb-1.5" aria-label="Views">
+    <ViewTabsNav
+      className="flex gap-1 overflow-x-auto px-2 pt-2 pb-1.5"
+      label={label ?? common[localeOfHref(tabs[0]?.href ?? "")].views}
+      active={tabs.findIndex((t) => t.active)}
+    >
       {tabs.map((t) => (
         <TransitionLink
           key={t.href}
           href={t.href}
-          replace
           aria-current={t.active ? "page" : undefined}
           className={cx(
             "inline-flex h-7 items-center rounded-lg px-3 text-xs font-medium whitespace-nowrap",
@@ -44,11 +70,72 @@ export function ViewTabs({ tabs }: { tabs: { label: string; href: string; active
           {t.label}
         </TransitionLink>
       ))}
-    </nav>
+    </ViewTabsNav>
   );
 }
 
-/** Previous / next cursor pagination footer. */
+/* ------------------------------------------------------------------ cursor pagination */
+
+const firstOf = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+/**
+ * The page number of a cursor-paginated list: 1 without a cursor, `p` with one, null when a cursor came without a
+ * valid `p` (a link from before page numbers existed) — the position is then unknown and no range is shown.
+ */
+export function cursorPageIndex(sp: SearchParams): number | null {
+  if (!firstOf(sp.after) && !firstOf(sp.before)) return 1;
+  const n = Number(firstOf(sp[PAGE_INDEX_PARAM]));
+  return Number.isInteger(n) && n >= 2 && n <= 100_000 ? n : null;
+}
+
+export type CursorPageInfo = { hasNextPage: boolean; hasPreviousPage: boolean; startCursor: string | null; endCursor: string | null };
+
+/**
+ * Previous / next links of a cursor-paginated list that carry the page number (`p`):
+ * next = `after=<endCursor>&p=N+1`; previous = `before=<startCursor>&p=N-1`, or the plain list URL (no cursor,
+ * no `p`) when that is page 1, so page 1 is always the same shareable URL. `extra` = more params to set on both.
+ * Returns the current page number too (for `pageRangeLabel`).
+ */
+export function cursorPageHrefs(
+  pathname: string,
+  sp: SearchParams,
+  pageInfo: CursorPageInfo,
+  extra: Record<string, string | null> = {},
+): { prevHref: string | null; nextHref: string | null; page: number | null } {
+  const page = cursorPageIndex(sp);
+  const hasPrev = page == null ? pageInfo.hasPreviousPage : page > 1;
+  const prevHref = !hasPrev
+    ? null
+    : page === 2
+      ? hrefWith(pathname, sp, { ...extra, after: null, before: null, [PAGE_INDEX_PARAM]: null })
+      : pageInfo.startCursor
+        ? hrefWith(pathname, sp, { ...extra, before: pageInfo.startCursor, after: null, [PAGE_INDEX_PARAM]: page ? String(page - 1) : null })
+        : null;
+  const nextHref =
+    pageInfo.hasNextPage && pageInfo.endCursor
+      ? hrefWith(pathname, sp, { ...extra, after: pageInfo.endCursor, before: null, [PAGE_INDEX_PARAM]: page ? String(page + 1) : null })
+      : null;
+  return { prevHref, nextHref, page };
+}
+
+/**
+ * "51–100": the rows of this page, from its number — or "51–100 / 5.676 đơn hàng" ("51–100 of 5,676 orders")
+ * with `total`, an already formatted count. Null when the page number is unknown or the page is empty.
+ */
+export function pageRangeLabel(
+  lang: Locale,
+  { page, pageSize, rows, total }: { page: number | null; pageSize: number; rows: number; total?: string },
+): string | null {
+  if (page == null || rows <= 0 || pageSize <= 0) return null;
+  const from = (page - 1) * pageSize + 1;
+  const values = { from: formatNumber(from, lang), to: formatNumber(from + rows - 1, lang) };
+  return total ? fmt(common[lang].pageRangeOf, { ...values, total }) : fmt(common[lang].pageRange, values);
+}
+
+/**
+ * Previous / next cursor pagination footer. `label` sits between the arrows: a page range from `pageRangeLabel`,
+ * "Trang 2 / 29", or a node (e.g. a <Suspense> that streams in a total).
+ */
 export function CursorPagination({
   prevHref,
   nextHref,
@@ -58,7 +145,7 @@ export function CursorPagination({
 }: {
   prevHref: string | null;
   nextHref: string | null;
-  label?: string;
+  label?: ReactNode;
   prevLabel: string;
   nextLabel: string;
 }) {

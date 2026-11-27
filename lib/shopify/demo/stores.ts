@@ -6,6 +6,9 @@ import type { DemoHandlers } from "./types";
  * StoreOrdersCount (home page fallback when ShopifyQL is unavailable): deterministic order counts for
  * any created_at window. Each hour gets 0–2 orders from a seeded hash (≈3.4 orders/day ≈ 300 per
  * 90 days), with a daytime bump, so counts are stable across reloads and add up across ranges.
+ *
+ * StoreAttention (home "Cần xử lý" chips) lives in ./orders.ts: it counts the demo orders themselves, so the chips
+ * match the order lists they link to.
  */
 
 const HOUR = 3_600_000;

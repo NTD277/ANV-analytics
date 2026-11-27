@@ -50,17 +50,20 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
           {t.readonlyBody}
         </Banner>
       )}
-      {/* form + guide side by side from xl (below that, beside the 240px sidebar, the form would be too narrow);
-          the guide sticks under the 56px top bar so it stays beside a long test result */}
+      {/* The guide is open only while no store exists. Collapsed, it is a full-width bar above a single-column form
+          (max-w-3xl), so no empty column sits beside the form. Opened (from xl; below that, beside the 240px
+          sidebar, the form would be too narrow) form + guide go side by side — CSS :has() on the guide's <details>,
+          no JS — and the guide sticks under the 56px top bar so it stays beside a long test result. */}
       <div className={formGridClass}>
-        <div className="xl:sticky xl:top-[72px] xl:col-start-2 xl:row-start-1">
+        <div className="xl:group-has-[#setup-guide[open]]/connect:sticky xl:group-has-[#setup-guide[open]]/connect:top-[72px] xl:group-has-[#setup-guide[open]]/connect:col-start-2 xl:group-has-[#setup-guide[open]]/connect:row-start-1">
           <SetupGuide
+            id="setup-guide"
             lang={lang}
             open={stores.length === 0}
             className="xl:max-h-[calc(100dvh-88px)] xl:overflow-y-auto"
           />
         </div>
-        <div className="min-w-0 xl:col-start-1 xl:row-start-1">
+        <div className="max-w-3xl min-w-0 xl:group-has-[#setup-guide[open]]/connect:col-start-1 xl:group-has-[#setup-guide[open]]/connect:row-start-1 xl:group-has-[#setup-guide[open]]/connect:max-w-none">
           <ConnectForm
             key={domainParam}
             lang={lang}
@@ -79,7 +82,8 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
   );
 }
 
-const formGridClass = "grid gap-4 xl:grid-cols-[minmax(0,1fr)_400px] xl:items-start";
+/** One column; two (form | 400px guide) from xl while the setup guide is open. */
+const formGridClass = "group/connect grid gap-4 xl:items-start xl:has-[#setup-guide[open]]:grid-cols-[minmax(0,1fr)_400px]";
 
 /** Columns of a store row from xl: name + badges | domain, client ID | login, PayPal emails | actions. */
 const storeColumns = "xl:grid xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto] xl:gap-x-4";
@@ -180,13 +184,14 @@ function ConnectSkeleton() {
       title={<span aria-hidden className="skeleton my-1.5 block h-4 w-40" />}
       subtitle={<Skeleton className="mt-1 h-2.5 w-72" />}
     >
+      {/* the usual case (stores exist): the collapsed guide bar above the single-column form */}
       <div className={formGridClass}>
-        <div className="xl:col-start-2 xl:row-start-1">
+        <div>
           <Card>
             <Skeleton className="h-3.5 w-28" />
           </Card>
         </div>
-        <div className="min-w-0 xl:col-start-1 xl:row-start-1">
+        <div className="max-w-3xl min-w-0">
           <Card>
             <Skeleton className="mb-5 h-3.5 w-36" />
             <div className="grid gap-4 sm:grid-cols-2">

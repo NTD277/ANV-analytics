@@ -2,14 +2,15 @@ import { gatewayLabel } from "@/components/orders/format";
 import { DataError, errorMessage } from "@/components/store-gate";
 import { cursors, pageHrefs, type SP } from "@/components/payouts/params";
 import { Money, OrderLink, StatStrip, titleCase } from "@/components/payouts/ui";
-import { CursorPagination } from "@/components/ui/nav";
+import { InfoTip } from "@/components/ui/info-tip";
+import { CursorPagination, pageRangeLabel } from "@/components/ui/nav";
 import { Badge, Card, cx, EmptyState, Table, Td, Th, type BadgeTone } from "@/components/ui/primitives";
 import type { ResolvedRange } from "@/lib/date-range";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { fmt } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { paypalMessages } from "@/lib/i18n/messages/paypal";
-import { getPaypalPaymentTotals, listPaypalOrderTransactions, summarizeOrderTxns } from "@/lib/shopify/paypal-orders";
+import { getPaypalPaymentTotals, listPaypalOrderTransactions, ORDERS_PAGE, summarizeOrderTxns } from "@/lib/shopify/paypal-orders";
 import type { StoreContext } from "@/lib/store-context";
 
 /** Section (a): PayPal payments recorded on Shopify orders (gateway "paypal"). */
@@ -100,11 +101,20 @@ export async function ShopifyPaypalTable({
   const c = common[ctx.lang];
   const { after, before } = cursors(sp);
   const res = await listPaypalOrderTransactions(ctx.storeId, range.searchFrom, range.searchToExclusive, after, before);
-  if (!res.ok) return <DataError error={res.error} lang={ctx.lang} />;
+  if (!res.ok) return <DataError error={res.error} lang={ctx.lang} storeId={ctx.storeId} />;
   const { rows, pageInfo } = res.data;
-  const { prevHref, nextHref } = pageHrefs(`${ctx.base}/paypal`, sp, pageInfo);
+  const { prevHref, nextHref, page } = pageHrefs(`${ctx.base}/paypal`, sp, pageInfo);
+  // the cursor pages through orders (a page's orders can hold more or fewer PayPal transactions): the range counts orders
   const pagination =
-    prevHref || nextHref ? <CursorPagination prevHref={prevHref} nextHref={nextHref} prevLabel={c.previous} nextLabel={c.next} /> : null;
+    prevHref || nextHref ? (
+      <CursorPagination
+        prevHref={prevHref}
+        nextHref={nextHref}
+        label={pageRangeLabel(ctx.lang, { page, pageSize: ORDERS_PAGE, rows: res.data.orders })}
+        prevLabel={c.previous}
+        nextLabel={c.next}
+      />
+    ) : null;
 
   if (!rows.length && !pagination) return <EmptyState title={t.noShopifyTxns} hint={t.noShopifyTxnsHint} />;
 
@@ -150,11 +160,10 @@ export async function ShopifyPaypalTable({
                   <OrderLink base={ctx.base} order={{ id: r.orderId, name: r.orderName }} />
                 </Td>
                 <Td>
-                  <span
-                    className={cx("inline-flex items-center gap-1.5", r.kind === "AUTHORIZATION" && "cursor-help")}
-                    title={r.kind === "AUTHORIZATION" ? t.authorizationHint : undefined}
-                  >
+                  <span className="inline-flex items-center gap-1.5">
                     {kinds[`kind_${r.kind}`] ?? titleCase(r.kind)}
+                    {/* why an authorization isn't counted: a tap / keyboard popover, not a hover-only title */}
+                    {r.kind === "AUTHORIZATION" ? <InfoTip label={`${t.errorDetails}: ${kinds.kind_AUTHORIZATION}`}>{t.authorizationHint}</InfoTip> : null}
                     {r.test ? <Badge tone="warning">{c.test}</Badge> : null}
                   </span>
                 </Td>

@@ -10,13 +10,23 @@ import { DateRangeControl } from "@/components/date-range-control";
 import { AllStoresSheetDialog } from "@/components/payouts/all-stores-sheet-dialog";
 import { ExportDialog } from "@/components/payouts/export-dialog";
 import { PaymentsDataError, paymentsGate } from "@/components/payouts/gate";
-import { cursors, one, pageHrefs, pickMany, type SP } from "@/components/payouts/params";
+import { cursors, one, pageHrefs, payoutBack, pickMany, type SP } from "@/components/payouts/params";
 import { SheetExportDialog, type SheetInfo } from "@/components/payouts/sheet-export-dialog";
+import { SheetsMenu } from "@/components/payouts/sheets-menu";
 import { OrderTxnTable } from "@/components/payouts/txn-table";
 import { TxnViewBar } from "@/components/payouts/txn-view-bar";
-import { allStoresLabels, exportLabels, FiltersSkeleton, PageSkeleton, sheetLabels } from "@/components/payouts/ui";
+import {
+  allStoresLabels,
+  DataUpdatedAt,
+  exportLabels,
+  FiltersSkeleton,
+  PageSkeleton,
+  sheetLabels,
+  SubtitleLine,
+} from "@/components/payouts/ui";
 import { StoreNotReady } from "@/components/store-gate";
-import { CursorPagination, hrefWith } from "@/components/ui/nav";
+import { BadCursor, isBadCursorError } from "@/components/ui/bad-cursor";
+import { CursorPagination, hrefWith, pageRangeLabel } from "@/components/ui/nav";
 import { Button, Card, EmptyState, Page, SkeletonTable } from "@/components/ui/primitives";
 import { formatMonthLabel, monthBounds, monthOfResolved, rangeParamsFrom, recentMonths, resolveRange, todayInZone } from "@/lib/date-range";
 import { sheetSetupFor, spreadsheetUrl, type SheetSetupProblem } from "@/lib/google/sheets";
@@ -24,7 +34,7 @@ import { monthFormat, monthlyAutoEnabled, monthOf, monthTabName } from "@/lib/sh
 import { fmt, intlLocale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { payoutsMessages } from "@/lib/i18n/messages/payouts";
-import { listOrderTransactions, type DataResult, type PageInfo } from "@/lib/shopify/payouts";
+import { listOrderTransactions, TXN_PAGE_SIZE, type DataResult, type PageInfo } from "@/lib/shopify/payouts";
 import {
   hasActiveSearch,
   TXN_GROUP_KEYS,
@@ -39,7 +49,9 @@ import { SheetButton } from "@/components/payouts/sheet-export-dialog";
 
 /**
  * Payouts → Order transactions (Shopify Payments balance transactions), laid out like Shopify admin.
- * URL: ?type=charge&type=refund … &payout_status=pending … &range=…|from/to &dir=asc &after|before
+ * URL: ?type=charge&type=refund … &payout_status=pending … &range=…|from/to &dir=asc &after|before &p
+ * No text search: balanceTransactions' documented search filters have no order field, so the toolbar offers
+ * filters only (and says so: "Lọc", filter-only empty state).
  * (the Month filter is range=custom&from=YYYY-MM-01&to=<last day of that month>)
  */
 
@@ -57,7 +69,7 @@ export default function TransactionsPage({ params, searchParams }: PageProps<"/[
         <PageSkeleton actions={4}>
           <Card padded={false}>
             <FiltersSkeleton />
-            <SkeletonTable rows={12} cols={9} />
+            <SkeletonTable rows={12} cols={8} />
           </Card>
         </PageSkeleton>
       }
@@ -75,7 +87,7 @@ function Breadcrumb({ href, parent, current }: { href: string; parent: string; c
       <Link href={href} className="shrink-0 text-subdued hover:text-ink hover:underline">
         {parent}
       </Link>
-      <span className="text-faint" aria-hidden>
+      <span className="text-subdued" aria-hidden>
         /
       </span>
       <span className="truncate">{current}</span>
@@ -130,29 +142,37 @@ async function TransactionsView({
   return (
     <Page
       title={title}
+      subtitle={
+        <Suspense fallback={<SubtitleLine />}>
+          <DataUpdatedAt data={data} lang={ctx.lang} timeZone={ctx.timeZone} />
+        </Suspense>
+      }
       backHref={payoutsPath}
       wide
       actions={
         <>
           {refresh}
-          <Suspense
-            fallback={
-              <>
-                <AllStoresButton label={t.allButton} disabled />
-                <SheetButton label={t.sheetButton} disabled />
-                <Button variant="primary" disabled>
-                  {t.exportButton}
-                </Button>
-              </>
-            }
-          >
-            <ExportAction ctx={ctx} data={data} today={today} filtersActive={filtersActive} month={month} months={months} />
-          </Suspense>
+          {/* phones: the two Sheets exports are one "Sheets" menu */}
+          <SheetsMenu label={c.sheetsMenu} menuLabel={c.sheetsMenuLabel}>
+            <Suspense
+              fallback={
+                <>
+                  <AllStoresButton label={t.allButton} disabled />
+                  <SheetButton label={t.sheetButton} disabled />
+                  <Button variant="primary" disabled>
+                    {t.exportButton}
+                  </Button>
+                </>
+              }
+            >
+              <ExportAction ctx={ctx} data={data} today={today} filtersActive={filtersActive} month={month} months={months} />
+            </Suspense>
+          </SheetsMenu>
         </>
       }
     >
       <Card padded={false}>
-        <TxnViewBar tabLabel={t.tabAll} viewsLabel={t.viewsLabel} toggleLabel={t.searchFilter} filtersActive={filtersActive}>
+        <TxnViewBar tabLabel={t.tabAll} viewsLabel={t.viewsLabel} toggleLabel={t.filterToggle} filtersActive={filtersActive}>
           <FilterPill
             label={t.filterType}
             param="type"
@@ -173,11 +193,11 @@ async function TransactionsView({
             selected={month}
             clearLabel={c.clear}
           />
-          <DateRangeControl lang={ctx.lang} range={range} today={today} allowAll />
+          <DateRangeControl lang={ctx.lang} range={range} today={today} allowAll timeZone={ctx.timeZone} />
           {filtersActive ? <ClearFilters params={["type", "payout_status", "range", "from", "to"]} label={t.clearFilters} /> : null}
         </TxnViewBar>
         <PendingArea>
-          <Suspense fallback={<SkeletonTable rows={12} cols={9} />}>
+          <Suspense fallback={<SkeletonTable rows={12} cols={8} />}>
             <TransactionsTable ctx={ctx} sp={sp} path={path} data={data} filtersActive={filtersActive} sort={sort} />
           </Suspense>
         </PendingArea>
@@ -287,21 +307,44 @@ async function TransactionsTable({
   const t = payoutsMessages[ctx.lang];
   const c = common[ctx.lang];
   const res = await data;
-  if (!res.ok) return <PaymentsDataError error={res.error} ctx={ctx} />;
+  if (!res.ok) {
+    // a hand-edited or truncated ?after= / ?before= link: say so and offer page 1 (with the filters), not a retry
+    const { after, before } = cursors(sp);
+    if ((after || before) && isBadCursorError(res.error)) return <BadCursor href={hrefWith(path, sp, { after: null, before: null })} t={t} />;
+    return <PaymentsDataError error={res.error} ctx={ctx} />;
+  }
   const { rows, pageInfo } = res.data;
+  // an empty page reached through a cursor (a stale bookmark): offer page 1 with the filters, not "no results"
+  const { after, before } = cursors(sp);
+  if (!rows.length && (after || before)) return <BadCursor href={hrefWith(path, sp, { after: null, before: null })} t={t} />;
   if (!rows.length) {
     return filtersActive ? (
-      <EmptyState title={c.noResults} hint={c.noResultsHint} />
+      <EmptyState title={c.noResults} hint={t.noResultsFiltersHint} />
     ) : (
       <EmptyState title={t.noTransactions} hint={t.noTransactionsHint} />
     );
   }
-  const { prevHref, nextHref } = pageHrefs(path, sp, pageInfo);
+  const { prevHref, nextHref, page } = pageHrefs(path, sp, pageInfo);
   return (
     <>
-      <OrderTxnTable rows={rows} lang={ctx.lang} timeZone={ctx.timeZone} base={ctx.base} sort={sort} idPrefix="tx" />
+      {/* payout links remember these filters and this page for the payout page's back arrow */}
+      <OrderTxnTable
+        rows={rows}
+        lang={ctx.lang}
+        timeZone={ctx.timeZone}
+        base={ctx.base}
+        sort={sort}
+        idPrefix="tx"
+        payoutBack={payoutBack("transactions", sp)}
+      />
       {prevHref || nextHref ? (
-        <CursorPagination prevHref={prevHref} nextHref={nextHref} prevLabel={c.previous} nextLabel={c.next} />
+        <CursorPagination
+          prevHref={prevHref}
+          nextHref={nextHref}
+          label={pageRangeLabel(ctx.lang, { page, pageSize: TXN_PAGE_SIZE, rows: rows.length })}
+          prevLabel={c.previous}
+          nextLabel={c.next}
+        />
       ) : null}
     </>
   );

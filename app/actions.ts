@@ -5,7 +5,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { safeNextPath } from "@/lib/auth/next-path";
 import { beginLoginAttempt, clientIp } from "@/lib/auth/rate-limit";
-import { assertSession } from "@/lib/auth/require";
+import { assertSession, hasSuperadmin } from "@/lib/auth/require";
 import {
   authConfigProblem,
   checkPassword,
@@ -19,6 +19,7 @@ import {
   superadminConfigProblem,
 } from "@/lib/auth/session";
 import { isLocale } from "@/lib/i18n/config";
+import { PAYPAL_ACCOUNTS_TAG } from "@/lib/paypal/reporting";
 import { forgetToken } from "@/lib/shopify/client";
 import { getStore, listStores } from "@/lib/stores/repository";
 
@@ -72,8 +73,11 @@ export async function logout(): Promise<void> {
 /**
  * Refresh button: expire every cached Shopify response of one store and re-render the current page.
  * Also drops the in-memory access token so the next request re-mints it (picks up newly granted scopes).
+ * Its PayPal account's data (transactions, balance, open disputes) is expired with it; what the PayPal account page
+ * shows for every account at once (balances, money on hold, disputes) only with `scope.paypalAccounts` — that page's
+ * own Refresh (super admin only): rebuilding all of it is the slowest load in the app, and no other page shows it.
  */
-export async function refreshStore(storeId: string): Promise<void> {
+export async function refreshStore(storeId: string, scope: { paypalAccounts?: boolean } = {}): Promise<void> {
   await assertSession();
   const store = await getStore(storeId);
   if (!store) return;
@@ -84,15 +88,14 @@ export async function refreshStore(storeId: string): Promise<void> {
   for (const id of store.paypalAccount?.stores ?? []) updateTag(`paypal:${id}`);
   // …or under the PayPal account configured on its own (PAYPAL_ACCOUNT_<KEY>_*)
   if (store.paypalAccount) updateTag(`paypal:${store.paypalAccount.lead}`);
-  // the PayPal account page shows every PayPal account's balance
-  updateTag("paypal:balances");
+  if (scope.paypalAccounts === true && (await hasSuperadmin())) updateTag(PAYPAL_ACCOUNTS_TAG);
 }
 
+/** Home's Refresh: every store's cached Shopify data (Home shows no PayPal card: the PayPal account page's caches stay). */
 export async function refreshAllStores(): Promise<void> {
   await assertSession();
   for (const s of await listStores()) {
     forgetToken(s.id);
     updateTag(`store:${s.id}`);
   }
-  updateTag("paypal:balances");
 }

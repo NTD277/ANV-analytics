@@ -3,7 +3,8 @@ import { adminGraphql, ShopifyError } from "./client";
 
 /**
  * ShopifyQL through Admin GraphQL `shopifyqlQuery` (requires read_reports).
- * Several queries are batched as aliases of one operation (max 5 per request), and chunks run in parallel.
+ * Several queries are batched as aliases of one operation (max 5 per request); requests go through a per-store
+ * queue (at most MAX_IN_FLIGHT_PER_STORE at a time).
  *
  * Facts (verified 2026-11 on API 2026-10):
  *  - rows are objects keyed by column name; every value is a string or null
@@ -77,11 +78,51 @@ export function qlErrorCode(code: string | undefined): string | undefined {
   return code === "access_denied" || code === "ACCESS_DENIED" ? "shopifyql_denied" : code;
 }
 
+/* ------------------------------------------------------------------ per-store queue */
+
+/**
+ * At most this many ShopifyQL requests per store are in flight; the rest wait in line. One Analytics view starts
+ * about a dozen heavy queries at once (one cached loader per card, plus the Orders metrics strip and the Home row);
+ * sent together they drain the store's API bucket, come back THROTTLED and adminGraphql sleeps up to 10 s before
+ * each retry, so a long range ended in a wall of "rate limited" cards. Queued, they finish sooner and fail less.
+ * Per server process (each instance has its own queue). Only ShopifyQL goes through it: order lists and counts are
+ * cheap and must not wait behind analytics.
+ */
+const MAX_IN_FLIGHT_PER_STORE = 3;
+
+type Lane = { active: number; high: (() => void)[]; normal: (() => void)[] };
+const lanes = new Map<string, Lane>();
+
+/** Run `fn` once the store has a free slot. `priority` requests (the KPI tiles' series) go before queued others. */
+async function withSlot<T>(storeId: string, priority: boolean, fn: () => Promise<T>): Promise<T> {
+  let lane = lanes.get(storeId);
+  if (!lane) {
+    lane = { active: 0, high: [], normal: [] };
+    lanes.set(storeId, lane);
+  }
+  const own = lane;
+  if (own.active < MAX_IN_FLIGHT_PER_STORE) own.active++;
+  else await new Promise<void>((resolve) => (priority ? own.high : own.normal).push(resolve));
+  try {
+    return await fn();
+  } finally {
+    // hand the slot straight to the next request in line (active stays the same), or give it back
+    const next = own.high.shift() ?? own.normal.shift();
+    if (next) next();
+    else if (--own.active === 0 && lanes.get(storeId) === own) lanes.delete(storeId);
+  }
+}
+
 /**
  * Run several ShopifyQL queries. Keys must be valid GraphQL identifiers (they become aliases).
  * Never throws for query-level problems — each key gets its own QlResult.
+ * Requests share the store's queue (MAX_IN_FLIGHT_PER_STORE); `priority` puts them ahead of queued ones.
  */
-export async function runShopifyQL<K extends string>(storeId: string, queries: Record<K, string>): Promise<Record<K, QlResult>> {
+export async function runShopifyQL<K extends string>(
+  storeId: string,
+  queries: Record<K, string>,
+  opts: { priority?: boolean } = {},
+): Promise<Record<K, QlResult>> {
   const keys = Object.keys(queries) as K[];
   for (const k of keys) if (!/^[A-Za-z_]\w*$/.test(k)) throw new Error(`Invalid ShopifyQL alias "${k}"`);
 
@@ -96,7 +137,9 @@ export async function runShopifyQL<K extends string>(storeId: string, queries: R
       const op = `query ShopifyQL(${vars}) {\n${body}\n}`;
       const variables = Object.fromEntries(chunk.map((k) => [k, queries[k]]));
       try {
-        const { data, errors } = await adminGraphql<Record<string, RawResponse>>(storeId, op, variables);
+        const { data, errors } = await withSlot(storeId, opts.priority ?? false, () =>
+          adminGraphql<Record<string, RawResponse>>(storeId, op, variables),
+        );
         for (const k of chunk) {
           const err = errors.find((e) => e.path?.[0] === k);
           out[k] = data[k] ? toResult(data[k]) : { ok: false, error: err?.message ?? "No data", code: qlErrorCode(err?.extensions?.code) };

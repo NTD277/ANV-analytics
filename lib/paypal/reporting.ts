@@ -1,8 +1,8 @@
 import "server-only";
-import { cacheTag } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
 import { addDays, zonedDayStartISO } from "@/lib/date-range";
 import { isDemoStore } from "@/lib/shopify/demo";
-import { settle, type DataResult } from "@/lib/shopify/result";
+import { cacheFailure, settle, type DataResult } from "@/lib/shopify/result";
 import { getEnvPaypalAccount, getStore, type PayPalCredentials } from "@/lib/stores/repository";
 import { paypalGet, PaypalError } from "./client";
 import { demoPaypalBalances, demoPaypalSearch } from "./demo";
@@ -13,7 +13,52 @@ import { HOLD_CODE, holdSchedule, RELEASE_CODE, type HoldEvent, type HoldSchedul
  * PayPal Reporting API (Transaction Search + Balances), cached per store (or PayPal account id) + date range.
  * Credentials are read from the store config INSIDE the cache scope; only `storeId`, dates and the
  * timezone are cache-key arguments. Demo store → fixtures, PayPal is never called.
+ *
+ * Cache tags: `store:<id>` / `paypal:<id>` (the account's own: a store page's Refresh expires them, app/actions.ts),
+ * PAYPAL_ACCOUNTS_TAG on what the PayPal account page shows for every account at once, and paypalCredsTag on what
+ * neither Refresh of a store expires (saving credentials on Connect does).
  */
+
+/**
+ * The PayPal account page's cards over every account (balances, money on hold, open disputes): expired by that
+ * page's Refresh only — a Refresh on one store's page re-reads that store's account, not all of them.
+ */
+export const PAYPAL_ACCOUNTS_TAG = "paypal:balances";
+
+/**
+ * On what a store page's Refresh keeps (the hold schedule) but new credentials make stale: saving or removing a store
+ * on Connect expires it for the store and its PayPal account's lead (connect/actions.ts) — no Refresh does.
+ */
+export function paypalCredsTag(sourceId: string): string {
+  return `paypal-creds:${sourceId}`;
+}
+
+/** Other names of UTC: the same search windows, so they share one cache entry (Etc/UTC on a store, UTC on the account page). */
+const UTC_ALIASES = new Set([
+  "UTC",
+  "Etc/UTC",
+  "Etc/UCT",
+  "UCT",
+  "Etc/Universal",
+  "Universal",
+  "Etc/Zulu",
+  "Zulu",
+  "GMT",
+  "Etc/GMT",
+  "Etc/GMT0",
+  "Etc/GMT+0",
+  "Etc/GMT-0",
+  "GMT0",
+  "GMT+0",
+  "GMT-0",
+  "Greenwich",
+  "Etc/Greenwich",
+]);
+
+/** A time zone as a cache-key argument: every UTC alias → "UTC". */
+export function paypalZone(tz: string): string {
+  return UTC_ALIASES.has(tz) ? "UTC" : tz;
+}
 
 export type PaypalTxn = {
   id: string;
@@ -121,13 +166,17 @@ function toTxn(d: RawTxnDetail): PaypalTxn | null {
   };
 }
 
-function toFailure(e: unknown): { ok: false; error: { code: string; message: string } } {
+/** A failed PayPal read as a DataResult (PaypalError keeps its code; its detail never holds a secret). */
+export function paypalFailure(e: unknown): { ok: false; error: { code: string; message: string } } {
   if (e instanceof PaypalError) return { ok: false, error: { code: e.code, message: e.detail } };
   return { ok: false, error: { code: "generic", message: (e as Error)?.message ?? String(e) } };
 }
 
-/** `sourceId`: a store id, or a PayPal account configured on its own ("pp.<key>", PAYPAL_ACCOUNT_<KEY>_*). */
-async function credentials(sourceId: string): Promise<{ demo: boolean; creds: PayPalCredentials }> {
+/**
+ * `sourceId`: a store id, or a PayPal account configured on its own ("pp.<key>", PAYPAL_ACCOUNT_<KEY>_*).
+ * Call it inside the cache scope only: credentials must never become a cache-key argument.
+ */
+export async function paypalCredentials(sourceId: string): Promise<{ demo: boolean; creds: PayPalCredentials }> {
   const account = getEnvPaypalAccount(sourceId);
   if (account) return { demo: false, creds: account.paypal };
   const store = await getStore(sourceId);
@@ -191,7 +240,7 @@ export async function fetchPaypalTransactions(
   tz: string,
   opts: PaypalFetchOptions,
 ): Promise<PaypalActivity> {
-  const { demo, creds } = await credentials(storeId);
+  const { demo, creds } = await paypalCredentials(storeId);
   const windows = searchWindows(from, to, tz, opts.nowMs);
   const raw: RawTxnDetail[] = [];
   const state: { truncated: boolean; lastRefreshed: string | null } = { truncated: false, lastRefreshed: null };
@@ -251,15 +300,26 @@ export async function fetchPaypalTransactions(
   };
 }
 
-/** Every balance-affecting PayPal transaction in [from, to] (shop-local dates), newest first, capped at MAX_PAYPAL_ROWS. */
-export async function getPaypalTransactions(storeId: string, from: string, to: string, tz: string): Promise<DataResult<PaypalActivity>> {
+/** A cached Transaction Search: the activity and when it was read (`fetchedAt`, epoch ms — "Updated 3 minutes ago"). */
+export type CachedPaypalActivity = PaypalActivity & { fetchedAt: number };
+
+/**
+ * Every balance-affecting PayPal transaction in [from, to] (shop-local dates), newest first, capped at MAX_PAYPAL_ROWS.
+ * `tz` is normalised first (paypalZone), so a store on Etc/UTC and the account page (UTC) share one read.
+ */
+export function getPaypalTransactions(storeId: string, from: string, to: string, tz: string): Promise<DataResult<CachedPaypalActivity>> {
+  return cachedPaypalTransactions(storeId, from, to, paypalZone(tz));
+}
+
+async function cachedPaypalTransactions(storeId: string, from: string, to: string, tz: string): Promise<DataResult<CachedPaypalActivity>> {
   "use cache";
   cacheTag(`store:${storeId}`, `paypal:${storeId}`);
-  let result: DataResult<PaypalActivity>;
+  let result: DataResult<CachedPaypalActivity>;
   try {
-    result = { ok: true, data: await fetchPaypalTransactions(storeId, from, to, tz, { nowMs: Date.now(), maxRows: MAX_PAYPAL_ROWS }) };
+    const nowMs = Date.now();
+    result = { ok: true, data: { ...(await fetchPaypalTransactions(storeId, from, to, tz, { nowMs, maxRows: MAX_PAYPAL_ROWS })), fetchedAt: nowMs } };
   } catch (e) {
-    result = toFailure(e);
+    result = paypalFailure(e);
   }
   return settle(result, "shopifyReport");
 }
@@ -270,41 +330,55 @@ export async function getPaypalTransactions(storeId: string, from: string, to: s
 export const HOLD_LOOKBACK_DAYS = 120;
 
 /**
+ * How long a hold schedule is kept: it is an estimate at day granularity over 120 days of PayPal data that itself
+ * trails real time by up to ~3 h, and a cold read is the slowest part of the PayPal account page (2 event codes ×
+ * 4 windows per account). That page's Refresh (PAYPAL_ACCOUNTS_TAG) re-reads it at once.
+ */
+const HOLD_SCHEDULE_LIFE = { stale: 900, revalidate: 3 * 3600, expire: 24 * 3600 };
+
+/**
  * When the account's money on hold should come back, as far as PayPal's data tells: its reserve holds (T2103) and
  * releases (T2104) of the last HOLD_LOOKBACK_DAYS, read with the event-code filter (small result sets), turned into
- * an estimated release day per open hold (holds.ts). Cached and tagged like the balances.
+ * an estimated release day per open hold (holds.ts). Only the PayPal account page shows it: tagged
+ * PAYPAL_ACCOUNTS_TAG (that page's Refresh), not `store:` / `paypal:`, so a Refresh on a store's page doesn't throw it
+ * away — and paypalCredsTag, so new credentials saved on Connect don't keep the previous account's schedule.
  */
 export async function getPaypalHoldSchedule(storeId: string): Promise<DataResult<HoldSchedule & { lastRefreshed: string | null }>> {
   "use cache";
-  cacheTag(`store:${storeId}`, `paypal:${storeId}`, "paypal:balances");
+  cacheTag(PAYPAL_ACCOUNTS_TAG, paypalCredsTag(storeId));
   let result: DataResult<HoldSchedule & { lastRefreshed: string | null }>;
+  const started = Date.now();
   try {
-    const nowMs = Date.now();
-    const to = new Date(nowMs).toISOString().slice(0, 10);
+    const to = new Date(started).toISOString().slice(0, 10);
     const from = addDays(to, -HOLD_LOOKBACK_DAYS);
-    const read = (eventCode: string) => fetchPaypalTransactions(storeId, from, to, "UTC", { nowMs, maxRows: 50_000, eventCode });
+    const read = (eventCode: string) => fetchPaypalTransactions(storeId, from, to, "UTC", { nowMs: started, maxRows: 50_000, eventCode });
     const [holds, releases] = await Promise.all([read(HOLD_CODE), read(RELEASE_CODE)]);
     const events = (rows: PaypalTxn[]): HoldEvent[] => rows.map((r) => ({ ref: r.ref ?? null, at: r.date, amount: r.gross, currency: r.currency }));
     const lastRefreshed = [holds.lastRefreshed, releases.lastRefreshed].filter((x): x is string => Boolean(x)).sort()[0] ?? null;
     result = { ok: true, data: { ...holdSchedule(events(holds.rows), events(releases.rows)), lastRefreshed } };
+    // how long a cold read takes, to tune the page's pool and this lifetime on measurements (ids and counts only)
+    console.info(`[paypal] hold schedule ${storeId}: ${holds.rows.length} holds, ${releases.rows.length} releases in ${Date.now() - started} ms`);
   } catch (e) {
-    result = toFailure(e);
+    result = paypalFailure(e);
+    console.info(`[paypal] hold schedule ${storeId}: failed (${result.error.code}) after ${Date.now() - started} ms`);
   }
-  return settle(result, "shopifyReport");
+  if (result.ok) cacheLife(HOLD_SCHEDULE_LIFE);
+  else cacheFailure(result.error.code);
+  return result;
 }
 
 /* ------------------------------------------------------------------ balances */
 
 /**
  * The account's balance per currency, as of PayPal's last refresh (`asOf`: it trails real time by up to a few
- * hours, like the Transaction Search). Tagged "paypal:balances" too: the PayPal account page lists every account's.
+ * hours, like the Transaction Search). Tagged PAYPAL_ACCOUNTS_TAG too: the PayPal account page lists every account's.
  */
 export async function getPaypalBalances(storeId: string): Promise<DataResult<{ balances: PaypalBalance[]; asOf: string | null }>> {
   "use cache";
-  cacheTag(`store:${storeId}`, `paypal:${storeId}`, "paypal:balances");
+  cacheTag(`store:${storeId}`, `paypal:${storeId}`, PAYPAL_ACCOUNTS_TAG);
   let result: DataResult<{ balances: PaypalBalance[]; asOf: string | null }>;
   try {
-    const { demo, creds } = await credentials(storeId);
+    const { demo, creds } = await paypalCredentials(storeId);
     const res = demo ? demoPaypalBalances() : await paypalGet<RawBalances>(storeId, creds, "/v1/reporting/balances", {});
     const balances = (res.balances ?? [])
       .map((b) => ({
@@ -318,7 +392,7 @@ export async function getPaypalBalances(storeId: string): Promise<DataResult<{ b
     const asOf = res.last_refresh_time ?? res.as_of_time;
     result = { ok: true, data: { balances, asOf: asOf ? normalizePaypalDate(asOf) : null } };
   } catch (e) {
-    result = toFailure(e);
+    result = paypalFailure(e);
   }
   return settle(result, "shopifyReport");
 }

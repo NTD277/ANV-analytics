@@ -4,15 +4,17 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { IconSearch, IconX } from "@/components/ui/icons";
-import { groupByAdmin, hasAdminEmails } from "@/lib/admin-groups";
+import { groupByAdmin, hasAdminEmails, type AdminGroup } from "@/lib/admin-groups";
 import { storeIdFromPath } from "./app-nav";
 import { useUrlState } from "./url-state";
 
 /**
  * Top-bar store search (user's request, 2026-11-26), replacing the store switcher: type part of a store's name,
  * domain, login email or PayPal email to filter; ↑/↓ + Enter or a click opens it. Empty → every store, grouped by
- * the owner's login email. Opening another store keeps the section (orders → orders, PayPal account → PayPal
- * account). "/" or Ctrl/⌘+K focuses it. While on a store, its name shows in the box.
+ * the owner's login email; with a query → one list, best match first (see `rankOf`), so Enter opens the obvious
+ * store. Opening another store keeps the section (orders → orders, PayPal account → PayPal account) and the
+ * section's store-independent filters (see KEEP). "/" or Ctrl/⌘+K focuses it. While on a store, its name shows
+ * in the box.
  */
 
 export type SearchStore = { id: string; name: string; domain: string; loginEmail: string | null; paypalEmail: string | null };
@@ -22,10 +24,47 @@ export type StoreSearchLabels = { placeholder: string; label: string; noResults:
 /** Sections a store switch keeps; anything deeper (an order, a payout, a product) falls back to its list. */
 const SECTIONS = ["orders", "analytics", "payouts/transactions", "payouts", "paypal/account", "paypal"];
 
-function sectionOf(pathname: string): string {
-  const rest = pathname.replace(/^\/[a-z]{2}\/s\/[^/]+\/?/, "");
-  if (rest.startsWith("products")) return "orders";
-  return SECTIONS.find((s) => rest === s || rest.startsWith(s + "/")) ?? "orders";
+/**
+ * Query params a store switch carries over, per section: the date range, the view tab, status filters and sort —
+ * values that mean the same in every store. Never cursors / page numbers (after, before, p, page), the search
+ * text (q), tags, channels or ids (payout …), which belong to one store. (Order params as in ORDER_LIST_PARAMS,
+ * lib/shopify/orders.ts, which is server-only.) An order / payout / product page carries its list's params in
+ * `?back=` (components/orders/back-link.ts, components/payouts/params.ts): those are the ones carried over.
+ */
+const DATE_KEYS = ["range", "from", "to"];
+const KEEP: Record<string, readonly string[]> = {
+  orders: [...DATE_KEYS, "view", "payment", "fulfillment", "status", "delivery", "return", "risk", "sort", "dir"],
+  analytics: [...DATE_KEYS, "compare", "granularity"],
+  payouts: [...DATE_KEYS, "status"],
+  "payouts/transactions": [...DATE_KEYS, "type", "payout_status", "dir"],
+  paypal: [...DATE_KEYS, "event"],
+  "paypal/account": [...DATE_KEYS, "event"],
+};
+
+/**
+ * Where a store switch from `url` goes, after "/<lang>/s/<other store>/": the same section ("orders?view=…").
+ * A detail page goes to the list it was opened from, with that list's params from `back`: an order, or a product
+ * (whose `back` is its order's), to Orders; a payout to Payouts or Order transactions (`back` = "<list>?<query>").
+ * Outside a store page (home, connect: their params mean something else): Orders, without params.
+ */
+function switchPath(url: URL): string {
+  if (!storeIdFromPath(url.pathname)) return "orders";
+  const rest = url.pathname.replace(/^\/[a-z]{2}\/s\/[^/]+\/?/, "");
+  const back = url.searchParams.get("back") ?? "";
+  let section = SECTIONS.find((s) => rest === s || rest.startsWith(s + "/")) ?? "orders";
+  let source = url.searchParams;
+  if (/^(orders|products)\/[^/]+$/.test(rest)) {
+    section = "orders";
+    source = new URLSearchParams(back);
+  } else if (/^payouts\/[^/]+$/.test(rest) && !SECTIONS.includes(rest)) {
+    const q = back.indexOf("?");
+    section = (q < 0 ? back : back.slice(0, q)) === "transactions" ? "payouts/transactions" : "payouts";
+    source = new URLSearchParams(q < 0 ? "" : back.slice(q + 1));
+  }
+  const out = new URLSearchParams();
+  for (const key of KEEP[section] ?? DATE_KEYS) for (const v of source.getAll(key)) out.append(key, v);
+  const qs = out.toString();
+  return qs ? `${section}?${qs}` : section;
 }
 
 /** Lowercase, without Vietnamese / Latin accents: "Cửa" matches "cua". */
@@ -37,12 +76,30 @@ const fold = (s: string) =>
     .replace(/Đ/g, "d")
     .toLowerCase();
 
+const MYSHOPIFY = /\.myshopify\.com$/i;
+/** The part of an email before "@": every address ends in gmail.com, so the domain would match everything. */
+const localPart = (email: string | null) => (email ? email.slice(0, Math.max(0, email.indexOf("@"))) || email : "");
+
+/**
+ * How well a store matches the (folded) query, lower is better, or null when some word is found nowhere:
+ * 0 the name starts with the query, 1 a word of the name does, 2 the name holds every word, 3 the rest
+ * (found in the domain without ".myshopify.com", or in the login / PayPal email before "@").
+ */
+function rankOf(s: SearchStore, query: string, words: string[]): number | null {
+  const name = fold(s.name);
+  const other = fold([s.domain.replace(MYSHOPIFY, ""), localPart(s.loginEmail), localPart(s.paypalEmail)].join(" "));
+  if (!words.every((w) => name.includes(w) || other.includes(w))) return null;
+  if (name.startsWith(query)) return 0;
+  if (` ${name.replace(/[^\p{L}\p{N}]+/gu, " ")}`.includes(` ${query}`)) return 1;
+  if (words.every((w) => name.includes(w))) return 2;
+  return 3;
+}
+
 export function StoreSearch({ lang, stores, labels }: { lang: string; stores: SearchStore[]; labels: StoreSearchLabels }) {
   const pathname = usePathname();
-  const { navigate } = useUrlState();
+  const { navigate, currentUrl } = useUrlState();
   const currentId = storeIdFromPath(pathname);
   const current = stores.find((s) => s.id === currentId) ?? null;
-  const section = sectionOf(pathname);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState(0);
@@ -51,17 +108,26 @@ export function StoreSearch({ lang, stores, labels }: { lang: string; stores: Se
   const listId = useId();
 
   const words = fold(query).split(/\s+/).filter(Boolean);
-  const matches = words.length
-    ? stores.filter((s) => {
-        const hay = fold([s.name, s.domain, s.loginEmail ?? "", s.paypalEmail ?? ""].join(" "));
-        return words.every((w) => hay.includes(w));
-      })
-    : stores;
-  const groups = groupByAdmin(matches, (s) => s.loginEmail);
-  const headed = hasAdminEmails(groups);
+  const q = words.join(" ");
+  const groups: AdminGroup<SearchStore>[] = words.length
+    ? [
+        {
+          email: null,
+          // Array#sort is stable: equal ranks keep the configured store order
+          items: stores
+            .map((s) => ({ s, rank: rankOf(s, q, words) }))
+            .filter((m): m is { s: SearchStore; rank: number } => m.rank != null)
+            .sort((a, b) => a.rank - b.rank)
+            .map((m) => m.s),
+        },
+      ]
+    : groupByAdmin(stores, (s) => s.loginEmail);
+  const headed = !words.length && hasAdminEmails(groups);
   const flat = groups.flatMap((g) => g.items);
   const active = Math.min(cursor, Math.max(0, flat.length - 1));
-  const hrefOf = (s: SearchStore) => `/${lang}/s/${s.id}/${section}`;
+  // Read when the list is open (client only, after a focus or keystroke) or on Enter: the URL being loaded wins,
+  // so a filter clicked just before the switch is carried over too.
+  const hrefOf = (s: SearchStore) => `/${lang}/s/${s.id}/${switchPath(currentUrl())}`;
 
   // "/" or Ctrl/⌘+K focuses the box (not while typing elsewhere, nor while a modal — the phone menu, a dialog — is open)
   useEffect(() => {
@@ -145,7 +211,7 @@ export function StoreSearch({ lang, stores, labels }: { lang: string; stores: Se
           e.preventDefault();
           input.current?.focus();
         }}
-        className={`flex h-8 items-center gap-2 rounded-lg px-2.5 transition-colors ${
+        className={`flex h-8 items-center gap-2 rounded-lg px-2.5 transition-colors pointer-coarse:h-10 ${
           open ? "bg-white text-ink" : "bg-white/10 text-white hover:bg-white/15"
         }`}
       >
@@ -176,7 +242,8 @@ export function StoreSearch({ lang, stores, labels }: { lang: string; stores: Se
           }}
           onFocus={() => setOpen(true)}
           onKeyDown={onKeyDown}
-          className={`h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none [&::-webkit-search-cancel-button]:hidden ${
+          // text-ellipsis: a long store name (the placeholder while it is shown) ends in "…" instead of a hard cut
+          className={`h-full min-w-0 flex-1 bg-transparent text-[13px] text-ellipsis outline-none [&::-webkit-search-cancel-button]:hidden ${
             open ? "placeholder:text-faint" : current ? "font-medium placeholder:text-white" : "placeholder:text-nav-ink"
           }`}
         />
@@ -192,12 +259,12 @@ export function StoreSearch({ lang, stores, labels }: { lang: string; stores: Se
               setCursor(0);
               input.current?.focus();
             }}
-            className="grid size-5 shrink-0 place-items-center rounded text-subdued hover:bg-black/5"
+            className="grid size-5 shrink-0 place-items-center rounded text-subdued hover:bg-black/5 pointer-coarse:size-8"
           >
             <IconX size={13} />
           </button>
         ) : (
-          <kbd className={`hidden shrink-0 rounded border px-1 text-[11px] leading-4 sm:block ${open ? "border-line text-faint" : "border-white/20 text-nav-ink"}`}>/</kbd>
+          <kbd className={`hidden shrink-0 rounded border px-1 text-[11px] leading-4 sm:block ${open ? "border-line text-subdued" : "border-white/20 text-nav-ink"}`}>/</kbd>
         )}
       </div>
 

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { UpdatedAt } from "@/components/client/updated-at";
 import { Badge, Banner, Card, cx, Skeleton, SkeletonTable, type BadgeProgress, type BadgeTone } from "@/components/ui/primitives";
 import { formatMoney } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
@@ -220,6 +221,31 @@ export function StatStrip({ items, caption }: { items: { label: string; value: R
       </dl>
     </div>
   );
+}
+
+/* ------------------------------------------------------------------ page header */
+
+/**
+ * "Cập nhật 3 phút trước" for a page subtitle: when the page's main list was read from Shopify (its cache-fill
+ * time, `fetchedAt`), so the team knows how fresh the figures are next to the Refresh button. Nothing on failure.
+ * Render it in <Suspense fallback={<SubtitleLine />}> so the header keeps its height while the list loads.
+ */
+export async function DataUpdatedAt({
+  data,
+  lang,
+  timeZone,
+}: {
+  data: Promise<{ ok: true; data: { fetchedAt: string } } | { ok: false }>;
+  lang: Locale;
+  timeZone: string;
+}) {
+  const res = await data;
+  return res.ok ? <UpdatedAt at={res.data.fetchedAt} lang={lang} timeZone={timeZone} /> : null;
+}
+
+/** Empty subtitle-high line (Suspense fallback of DataUpdatedAt). */
+export function SubtitleLine() {
+  return <span className="block h-5" aria-hidden />;
 }
 
 /* ------------------------------------------------------------------ links */

@@ -30,7 +30,8 @@ export function GranularitySelect({
         onChange={(e) => {
           const next = e.target.value;
           setCurrent(next);
-          setParams({ granularity: next === autoValue ? null : next }, { resetPage: false });
+          // replace: a regrouping of the same range is not worth a Back step (setParams pushes by default)
+          setParams({ granularity: next === autoValue ? null : next }, { resetPage: false, replace: true });
         }}
         className="h-8 cursor-pointer appearance-none rounded-lg bg-transparent pr-7 pl-2.5 outline-none"
       >

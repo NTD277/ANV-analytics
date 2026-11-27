@@ -32,13 +32,14 @@ function Code({ children }: { children: ReactNode }) {
 /**
  * Step-by-step Dev Dashboard + PayPal setup (no JS — a native <details> disclosure).
  * className: e.g. a max height + overflow-y-auto when the guide sticks beside the form.
+ * id: goes on the <details>, so the page's layout can follow its open state with CSS (`has-[#id[open]]`).
  */
-export function SetupGuide({ lang, open, className }: { lang: Locale; open: boolean; className?: string }) {
+export function SetupGuide({ lang, open, className, id }: { lang: Locale; open: boolean; className?: string; id?: string }) {
   const t = connectMessages[lang];
   const scopes = RECOMMENDED_SCOPES.join(",");
   return (
     <section className={cx("overflow-hidden rounded-[var(--radius-card)] bg-surface shadow-[var(--shadow-card)]", className)}>
-      <details open={open} className="group">
+      <details id={id} open={open} className="group">
         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 hover:bg-surface-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
           <h2 className="text-[13px] font-semibold text-ink">{t.guideTitle}</h2>
           <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden className="shrink-0 text-subdued transition-transform group-open:rotate-180">
