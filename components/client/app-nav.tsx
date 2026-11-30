@@ -121,6 +121,9 @@ function Heading({ children }: { children: ReactNode }) {
   return <p className="px-2 pt-4 pb-1 text-[11px] font-semibold tracking-wide text-subdued uppercase">{children}</p>;
 }
 
+/** Temporarily hidden: set to `true` to show "Connect a store" in the sidebar again (the /connect page still works). */
+const SHOW_CONNECT = false;
+
 /** `footer`: extra rows under "Connect a store" (the drawer puts the log-out row there on phones). */
 export function AppNav({
   lang,
@@ -192,10 +195,12 @@ export function AppNav({
         <p className="px-2 py-1 text-xs text-subdued">{labels.pickStore}</p>
       )}
 
-      <div className="mt-auto flex flex-col gap-0.5 border-t border-black/10 pt-2">
-        <NavLink item={connect} active={active === connect.href} />
-        {footer}
-      </div>
+      {(SHOW_CONNECT || footer) && (
+        <div className="mt-auto flex flex-col gap-0.5 border-t border-black/10 pt-2">
+          {SHOW_CONNECT && <NavLink item={connect} active={active === connect.href} />}
+          {footer}
+        </div>
+      )}
     </nav>
   );
 }
