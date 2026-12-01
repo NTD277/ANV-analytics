@@ -83,16 +83,25 @@ function addMonthsClamped(ymd: string, months: number): string {
   target.setUTCDate(Math.min(d, lastDay));
   return fromUTC(target.getTime());
 }
-function startOfMonth(ymd: string): string {
+/** First day of the date's calendar month ("2026-11-17" → "2026-11-01"). */
+export function startOfMonth(ymd: string): string {
   return `${ymd.slice(0, 7)}-01`;
+}
+/** Last day of the date's calendar month ("2026-11-17" → "2026-11-30"). */
+export function endOfMonth(ymd: string): string {
+  const [y, m] = ymd.split("-").map(Number);
+  return fromUTC(Date.UTC(y, m, 0));
 }
 function startOfQuarter(ymd: string): string {
   const [y, m] = ymd.split("-").map(Number);
   const q = Math.floor((m - 1) / 3) * 3 + 1;
   return `${y}-${String(q).padStart(2, "0")}-01`;
 }
-/** Weeks start on Monday (same as ShopifyQL). */
-function startOfWeek(ymd: string): string {
+/**
+ * Weeks start on Monday (same as ShopifyQL, and AppLovin's dashboard: its "This week" / "Last week" presets and week
+ * rows are dayjs `isoWeek`s). Exported for the AppLovin report's week roll-up (lib/applovin/report.ts).
+ */
+export function startOfWeek(ymd: string): string {
   const dow = (new Date(toUTC(ymd)).getUTCDay() + 6) % 7; // 0 = Monday
   return addDays(ymd, -dow);
 }

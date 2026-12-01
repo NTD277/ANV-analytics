@@ -261,6 +261,11 @@ export const connectMessages = defineMessages({
       "Go to developer.paypal.com and log in with the PayPal Business account connected to this store. Open Apps & Credentials, switch to Live and click Create App. In the app's features, turn on “Transaction search”, then copy the Client ID and Secret.",
     paypalGuideNote:
       "PayPal can take a while to apply feature changes. If Transaction search still shows as off right after you enable it, test again later.",
+    applovinGuideTitle: "Optional: AppLovin",
+    applovinGuideBody:
+      "Log in to ads.applovin.com with the AppLovin account that advertises this store. Click the account name at the top right → Keys, and copy the “Report Key” — not the Conversion API key or the Event key. It can only read reports. With it, the store gets the “AppLovin report” page.",
+    applovinGuideNote:
+      "On Vercel, add it as SHOPIFY_STORE_<KEY>_REPORTING_KEY (mark it Sensitive), then redeploy. AppLovin's API only goes back 88 days.",
 
     formTitle: "Store credentials",
     domain: "Store domain",
@@ -285,6 +290,12 @@ export const connectMessages = defineMessages({
     paypalClientId: "PayPal client ID",
     paypalSecret: "PayPal secret",
     paypalSandbox: "Sandbox credentials (for testing)",
+    /** The section's name; the AppLovin report's setup card points to it (applovinMessages.setupStep3File). */
+    applovinSection: "AppLovin Report Key",
+    applovinSectionHelp: "The read-only key behind this store's “AppLovin report” page.",
+    applovinKey: "Report Key",
+    applovinKeyHelp:
+      "In ads.applovin.com, click the account name (top right) → Keys, and copy the “Report Key” — not the Conversion API key or the Event key. It can only read reports. For a store already saved on this server, leave it empty to keep the saved key.",
     test: "Test connection",
     testing: "Testing…",
     secretsNote: "Credentials are only used for this test and are never logged.",
@@ -295,6 +306,7 @@ export const connectMessages = defineMessages({
     invalidLoginEmail: "Enter an email address, for example owner@example.com, or leave it empty.",
     invalidPaypalEmail: "Enter the PayPal account's email address, for example payouts@example.com, or leave it empty.",
     paypalIncomplete: "Enter both the PayPal client ID and secret, or leave both empty.",
+    applovinKeyInvalid: "The Report Key can't contain spaces or line breaks — copy it again from AppLovin.",
     sessionExpired: "Your session has expired. Log in again, then retry.",
 
     eligibleTitle: "Ready — this store can be displayed",
@@ -351,14 +363,27 @@ export const connectMessages = defineMessages({
     paypalInvalid: "PayPal rejected these credentials ({message}). Check the client ID, the secret and the Live/Sandbox setting.",
     paypalUnreachable: "Couldn't reach PayPal: {message}",
 
+    applovinTitle: "AppLovin",
+    applovinOk: "The Report Key works: AppLovin returned yesterday's report (UTC).",
+    applovinInvalid: "AppLovin rejected this key ({message}). Copy the Report Key again — not the Conversion API key or the Event key.",
+    applovinFailed: "AppLovin couldn't check the key right now ({message}). Try again in a minute.",
+    applovinUnreachable: "Couldn't reach AppLovin: {message}",
+    applovinTimeout: "no answer within 15 seconds",
+
     alreadyEnv: "This store is already configured with environment variables. Change the values in Vercel to update it.",
-    alreadyFile: "This store is already saved on this server. Saving again replaces its credentials, display name, login email and PayPal settings with what is in the form.",
+    alreadyFile:
+      "This store is already saved on this server. Saving again replaces its credentials, display name, login email and PayPal settings with what is in the form.",
+    /** After alreadyFile, for the super admin only (the AppLovin section is theirs). */
+    applovinAlreadyFile: "An empty AppLovin Report Key keeps the saved one.",
     planBlocked: "The store's plan is “{plan}” — Shopify may block API access.",
 
     envTitle: "Environment variables",
     envHelp:
       "In Vercel, open the project → Settings → Environment Variables → Add Environment Variable, and paste this block into the Key field — Vercel splits it into separate variables.",
     envSensitive: "Mark the *_SECRET variables as Sensitive, save, then Redeploy so the new variables take effect.",
+    /** envSensitive for the super admin (whose env block may hold the AppLovin Report Key). */
+    applovinEnvSensitive:
+      "Mark the *_SECRET and *_REPORTING_KEY variables as Sensitive, save, then Redeploy so the new variables take effect.",
     maskedNote: "Secrets are hidden on screen. Copy includes the full values.",
     copy: "Copy",
     copied: "Copied",
@@ -373,6 +398,8 @@ export const connectMessages = defineMessages({
     saveEnvManaged: "This store is configured with environment variables, so it can't be saved here.",
     saveNoAppSecret: "APP_SECRET is missing or shorter than 32 characters, so secrets can't be encrypted.",
     saveFailed: "Couldn't save the store: {message}",
+    /** Save card, a store saved here with a Report Key while the form's field is empty (empty = keep). */
+    applovinRemove: "Remove the saved AppLovin Report Key (an empty field keeps it)",
 
     configuredTitle: "Configured stores",
     configuredEmpty: "No stores are configured yet.",
@@ -383,6 +410,8 @@ export const connectMessages = defineMessages({
     paypalEmailShort: "PayPal",
     paypalConfigured: "PayPal",
     paypalSandboxBadge: "PayPal sandbox",
+    /** Badge of a store that has an AppLovin Report Key. */
+    applovinConfigured: "AppLovin",
     open: "Open",
     remove: "Remove",
     removing: "Removing…",
@@ -427,6 +456,11 @@ export const connectMessages = defineMessages({
       "Vào developer.paypal.com và đăng nhập bằng tài khoản PayPal Business đang kết nối với cửa hàng. Mở Apps & Credentials, chuyển sang Live và bấm Create App. Trong phần tính năng của app, bật “Transaction search”, rồi sao chép Client ID và Secret.",
     paypalGuideNote:
       "PayPal có thể mất một lúc để áp dụng thay đổi tính năng. Nếu Transaction search vẫn báo tắt ngay sau khi bật, hãy kiểm tra lại sau.",
+    applovinGuideTitle: "Tuỳ chọn: AppLovin",
+    applovinGuideBody:
+      "Đăng nhập ads.applovin.com bằng tài khoản AppLovin đang chạy quảng cáo cho cửa hàng này. Bấm tên tài khoản ở góc trên bên phải → Keys, rồi sao chép “Report Key” — không phải Conversion API key hay Event key. Key này chỉ đọc được báo cáo. Có key, cửa hàng có thêm trang “Báo cáo AppLovin”.",
+    applovinGuideNote:
+      "Trên Vercel, thêm key dưới tên SHOPIFY_STORE_<KEY>_REPORTING_KEY (đánh dấu Sensitive), rồi Redeploy. API của AppLovin chỉ có dữ liệu 88 ngày gần nhất.",
 
     formTitle: "Thông tin đăng nhập cửa hàng",
     domain: "Domain cửa hàng",
@@ -451,6 +485,11 @@ export const connectMessages = defineMessages({
     paypalClientId: "PayPal client ID",
     paypalSecret: "PayPal secret",
     paypalSandbox: "Thông tin đăng nhập sandbox (để thử nghiệm)",
+    applovinSection: "Report Key AppLovin",
+    applovinSectionHelp: "Key chỉ đọc dùng cho trang “Báo cáo AppLovin” của cửa hàng này.",
+    applovinKey: "Report Key",
+    applovinKeyHelp:
+      "Trên ads.applovin.com, bấm tên tài khoản (góc trên bên phải) → Keys, rồi sao chép “Report Key” — không phải Conversion API key hay Event key. Key này chỉ đọc được báo cáo. Với cửa hàng đã lưu trên server này, để trống để giữ key đã lưu.",
     test: "Kiểm tra kết nối",
     testing: "Đang kiểm tra…",
     secretsNote: "Thông tin đăng nhập chỉ dùng cho lần kiểm tra này và không bao giờ được ghi log.",
@@ -461,6 +500,7 @@ export const connectMessages = defineMessages({
     invalidLoginEmail: "Nhập một địa chỉ email, ví dụ owner@example.com, hoặc để trống.",
     invalidPaypalEmail: "Nhập email của tài khoản PayPal, ví dụ payouts@example.com, hoặc để trống.",
     paypalIncomplete: "Nhập đủ cả PayPal client ID và secret, hoặc để trống cả hai.",
+    applovinKeyInvalid: "Report Key không được chứa dấu cách hay xuống dòng — hãy sao chép lại từ AppLovin.",
     sessionExpired: "Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại rồi thử lại.",
 
     eligibleTitle: "Sẵn sàng — có thể hiển thị cửa hàng này",
@@ -517,14 +557,24 @@ export const connectMessages = defineMessages({
     paypalInvalid: "PayPal từ chối thông tin đăng nhập này ({message}). Kiểm tra lại client ID, secret và chế độ Live/Sandbox.",
     paypalUnreachable: "Không kết nối được PayPal: {message}",
 
+    applovinTitle: "AppLovin",
+    applovinOk: "Report Key hoạt động: AppLovin đã trả về báo cáo của hôm qua (UTC).",
+    applovinInvalid: "AppLovin từ chối key này ({message}). Hãy sao chép lại Report Key — không phải Conversion API key hay Event key.",
+    applovinFailed: "AppLovin chưa kiểm tra được key lúc này ({message}). Hãy thử lại sau một phút.",
+    applovinUnreachable: "Không kết nối được AppLovin: {message}",
+    applovinTimeout: "không có phản hồi sau 15 giây",
+
     alreadyEnv: "Cửa hàng này đã được cấu hình bằng biến môi trường. Đổi giá trị trên Vercel để cập nhật.",
-    alreadyFile: "Cửa hàng này đã được lưu trên server. Lưu lại sẽ thay thông tin đăng nhập, tên hiển thị, email đăng nhập và PayPal cũ bằng nội dung trong form.",
+    alreadyFile:
+      "Cửa hàng này đã được lưu trên server. Lưu lại sẽ thay thông tin đăng nhập, tên hiển thị, email đăng nhập và PayPal cũ bằng nội dung trong form.",
+    applovinAlreadyFile: "Để trống Report Key AppLovin thì key đã lưu được giữ nguyên.",
     planBlocked: "Gói của cửa hàng là “{plan}” — Shopify có thể chặn truy cập API.",
 
     envTitle: "Biến môi trường",
     envHelp:
       "Trên Vercel, mở project → Settings → Environment Variables → Add Environment Variable, rồi dán cả khối này vào ô Key — Vercel sẽ tự tách thành từng biến.",
     envSensitive: "Đánh dấu các biến *_SECRET là Sensitive, lưu lại, rồi Redeploy để biến mới có hiệu lực.",
+    applovinEnvSensitive: "Đánh dấu các biến *_SECRET và *_REPORTING_KEY là Sensitive, lưu lại, rồi Redeploy để biến mới có hiệu lực.",
     maskedNote: "Secret được ẩn trên màn hình. Nút Sao chép sẽ chép đầy đủ giá trị.",
     copy: "Sao chép",
     copied: "Đã sao chép",
@@ -539,6 +589,7 @@ export const connectMessages = defineMessages({
     saveEnvManaged: "Cửa hàng này được cấu hình bằng biến môi trường nên không thể lưu tại đây.",
     saveNoAppSecret: "Thiếu APP_SECRET hoặc ngắn hơn 32 ký tự, nên không mã hoá được secret.",
     saveFailed: "Không lưu được cửa hàng: {message}",
+    applovinRemove: "Xoá Report Key AppLovin đã lưu (để trống ô thì key được giữ nguyên)",
 
     configuredTitle: "Cửa hàng đã cấu hình",
     configuredEmpty: "Chưa có cửa hàng nào được cấu hình.",
@@ -549,6 +600,7 @@ export const connectMessages = defineMessages({
     paypalEmailShort: "PayPal",
     paypalConfigured: "PayPal",
     paypalSandboxBadge: "PayPal sandbox",
+    applovinConfigured: "AppLovin",
     open: "Mở",
     remove: "Xoá",
     removing: "Đang xoá…",
@@ -557,3 +609,19 @@ export const connectMessages = defineMessages({
 });
 
 export type ConnectLabels = (typeof connectMessages)["en"];
+
+/**
+ * The AppLovin texts of the Connect page (every key starting with "applovin"). The AppLovin report is super admin
+ * only (user's request 2026-12-01), so its Connect section is too: the page hands the client `ConnectBaseLabels`
+ * (these keys removed) and the AppLovin labels only to the super admin — nobody else gets a word of it.
+ */
+type ConnectAppLovinKey = Extract<keyof ConnectLabels, `applovin${string}`>;
+export type ConnectAppLovinLabels = Pick<ConnectLabels, ConnectAppLovinKey>;
+export type ConnectBaseLabels = Omit<ConnectLabels, ConnectAppLovinKey>;
+
+export function splitConnectLabels(t: ConnectLabels): { base: ConnectBaseLabels; applovin: ConnectAppLovinLabels } {
+  const base: Record<string, string> = {};
+  const applovin: Record<string, string> = {};
+  for (const [k, v] of Object.entries(t)) (k.startsWith("applovin") ? applovin : base)[k] = v;
+  return { base: base as ConnectBaseLabels, applovin: applovin as ConnectAppLovinLabels };
+}

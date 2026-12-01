@@ -30,11 +30,24 @@ function Code({ children }: { children: ReactNode }) {
 }
 
 /**
- * Step-by-step Dev Dashboard + PayPal setup (no JS — a native <details> disclosure).
+ * Step-by-step Dev Dashboard + PayPal + AppLovin Report Key setup (no JS — a native <details> disclosure).
  * className: e.g. a max height + overflow-y-auto when the guide sticks beside the form.
  * id: goes on the <details>, so the page's layout can follow its open state with CSS (`has-[#id[open]]`).
+ * applovin: the AppLovin Report Key block — the super admin's only (the AppLovin report is: user's request 2026-12-01).
  */
-export function SetupGuide({ lang, open, className, id }: { lang: Locale; open: boolean; className?: string; id?: string }) {
+export function SetupGuide({
+  lang,
+  open,
+  className,
+  id,
+  applovin = false,
+}: {
+  lang: Locale;
+  open: boolean;
+  className?: string;
+  id?: string;
+  applovin?: boolean;
+}) {
   const t = connectMessages[lang];
   const scopes = RECOMMENDED_SCOPES.join(",");
   return (
@@ -113,6 +126,23 @@ export function SetupGuide({ lang, open, className, id }: { lang: Locale; open: 
               <IconExternal size={14} />
             </a>
           </div>
+
+          {applovin ? (
+            <div className="mt-5 border-t border-line pt-4">
+              <h3 className="font-semibold text-ink">{t.applovinGuideTitle}</h3>
+              <p className="mt-0.5 text-subdued">{t.applovinGuideBody}</p>
+              <p className="mt-2 text-xs text-subdued">{t.applovinGuideNote}</p>
+              <a
+                href="https://ads.applovin.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:underline"
+              >
+                ads.applovin.com
+                <IconExternal size={14} />
+              </a>
+            </div>
+          ) : null}
         </div>
       </details>
     </section>

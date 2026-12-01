@@ -18,6 +18,25 @@ function legacyCopy(text: string): void {
   if (!ok) throw new Error("copy failed");
 }
 
+/**
+ * Put `text` on the clipboard: the async Clipboard API where the page may use it (HTTPS, localhost), else — or when
+ * it refuses (no permission, document not focused) — the legacy execCommand path. Rejects when both fail, so the
+ * caller can say so ("copy it from the address bar"). Client-only (event handlers): it reads `navigator` / `document`.
+ * Used by CopyButton and by buttons that compute their text at click time (the AppLovin report's Share copies
+ * `window.location.href`, which a server component can't pass as a prop).
+ */
+export async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // fall through to the legacy path
+    }
+  }
+  legacyCopy(text);
+}
+
 export function CopyButton({
   text,
   label,
@@ -37,16 +56,10 @@ export function CopyButton({
 
   async function copy() {
     try {
-      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
-      else legacyCopy(text);
+      await copyText(text);
       setState("copied");
     } catch {
-      try {
-        legacyCopy(text);
-        setState("copied");
-      } catch {
-        setState("failed");
-      }
+      setState("failed");
     }
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setState("idle"), 2500);

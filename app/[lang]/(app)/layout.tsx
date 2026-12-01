@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/primitives";
 import { hasSuperadmin, requireSession } from "@/lib/auth/require";
 import { isLocale, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
+import { superadminNavMessages } from "@/lib/i18n/messages/superadmin";
 import { listStores, type StoreConfig } from "@/lib/stores/repository";
 
 /**
@@ -34,7 +35,8 @@ export default async function AppLayout({ children, params }: LayoutProps<"/[lan
       >
         {t.skipToContent}
       </a>
-      <header className="sticky top-0 z-30 flex h-14 items-center gap-2 bg-nav px-3 sm:gap-3 sm:px-4">
+      {/* data-app-bar: popovers that open upwards stop under it (components/client/filters.tsx Popover) */}
+      <header data-app-bar className="sticky top-0 z-30 flex h-14 items-center gap-2 bg-nav px-3 sm:gap-3 sm:px-4">
         <Suspense
           fallback={
             <span className="grid size-8 shrink-0 place-items-center text-nav-ink md:hidden pointer-coarse:size-10">
@@ -94,9 +96,14 @@ async function chromeStores(lang: Locale): Promise<StoreConfig[]> {
   }
 }
 
-/** `superadmin`: the PayPal account item's label is given only to the super admin (no trace of it for anyone else). */
+/**
+ * `superadmin`: the labels of the PayPal account and AppLovin report items are given only to the super admin (no
+ * trace of them for anyone else: they come from the server-only superadmin.ts, not from `common`, which ships to
+ * every browser).
+ */
 function navLabels(lang: Locale, superadmin: boolean): AppNavLabels {
   const t = common[lang];
+  const sa = superadminNavMessages[lang];
   return {
     nav: t.navigation,
     home: t.allStores,
@@ -104,32 +111,45 @@ function navLabels(lang: Locale, superadmin: boolean): AppNavLabels {
     pickStore: t.pickStore,
     orders: t.orders,
     analytics: t.analytics,
+    ...(superadmin ? { applovin: sa.applovin } : {}),
     finance: t.finance,
     payouts: t.payouts,
     transactions: t.transactions,
     paypal: t.paypal,
-    ...(superadmin ? { paypalAccount: t.paypalAccount } : {}),
+    ...(superadmin ? { paypalAccount: sa.paypalAccount } : {}),
     connect: t.connectStore,
   };
 }
 
-const navStores = (stores: StoreConfig[]): NavStore[] =>
-  stores.map((s) => ({ id: s.id, name: storeName(s), domain: s.domain, hasPayPal: Boolean(s.paypal) }));
+/**
+ * Only booleans about credentials cross to the client. `hasAppLovin` (the AppLovin report item, for stores with a
+ * Report Key) is set for the super admin only: for everyone else the key is absent, not false.
+ */
+const navStores = (stores: StoreConfig[], superadmin: boolean): NavStore[] =>
+  stores.map((s) => ({
+    id: s.id,
+    name: storeName(s),
+    domain: s.domain,
+    hasPayPal: Boolean(s.paypal),
+    ...(superadmin && s.applovin?.reportKey ? { hasAppLovin: true } : {}),
+  }));
 
 async function SideNavigation({ lang }: { lang: Locale }) {
-  const stores = navStores(await chromeStores(lang));
-  return <AppNav lang={lang} stores={stores} labels={navLabels(lang, await hasSuperadmin())} />;
+  const configs = await chromeStores(lang);
+  const superadmin = await hasSuperadmin();
+  return <AppNav lang={lang} stores={navStores(configs, superadmin)} labels={navLabels(lang, superadmin)} />;
 }
 
 async function DrawerNav({ lang }: { lang: Locale }) {
   const t = common[lang];
-  const stores = navStores(await chromeStores(lang));
+  const configs = await chromeStores(lang);
+  const superadmin = await hasSuperadmin();
   return (
     <MobileNav openLabel={t.openMenu} closeLabel={t.closeMenu}>
       <AppNav
         lang={lang}
-        stores={stores}
-        labels={navLabels(lang, await hasSuperadmin())}
+        stores={navStores(configs, superadmin)}
+        labels={navLabels(lang, superadmin)}
         // on phones log-out lives here, under "Connect a store", not in the top bar
         footer={<LogoutButton lang={lang} label={t.logout} variant="row" />}
       />

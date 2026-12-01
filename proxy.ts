@@ -48,13 +48,17 @@ export async function proxy(req: NextRequest) {
     return remember(NextResponse.redirect(url), req, seg);
   }
 
-  // The PayPal account section exists only for the super admin (logged in with APP_PASSWORD_SUPERADMIN). For everyone
-  // else there is no such page: it goes to the store's PayPal page, and its exports / actions answer 404.
-  const account = pathname.match(/^\/(en|vi)\/s\/([^/]+)\/paypal\/account(\/.*)?$/);
-  if (account && !(await verifySuperadminToken(req.cookies.get(SUPERADMIN_COOKIE)?.value, Date.now()))) {
-    const page = (!account[3] || account[3] === "/") && (req.method === "GET" || req.method === "HEAD") && !req.headers.has("next-action");
+  // Super-admin-only sections (logged in with APP_PASSWORD_SUPERADMIN): the PayPal account (2026-11-26) and the
+  // AppLovin report (2026-12-01). For everyone else there is no such page: it goes to the page it sits under (the
+  // store's PayPal / Analytics page), and its exports / routes / actions answer 404.
+  const superOnly =
+    pathname.match(/^\/(en|vi)\/s\/([^/]+)\/(paypal)\/account(\/.*)?$/) ?? pathname.match(/^\/(en|vi)\/s\/([^/]+)\/(applovin)(\/.*)?$/);
+  if (superOnly && !(await verifySuperadminToken(req.cookies.get(SUPERADMIN_COOKIE)?.value, Date.now()))) {
+    const [, lang, store, section, rest] = superOnly;
+    const page = (!rest || rest === "/") && (req.method === "GET" || req.method === "HEAD") && !req.headers.has("next-action");
     if (!page) return new NextResponse("Not found", { status: 404, headers: { "content-type": "text/plain" } });
-    return remember(NextResponse.redirect(new URL(`/${account[1]}/s/${account[2]}/paypal`, req.url)), req, seg);
+    const parent = section === "paypal" ? "paypal" : "analytics";
+    return remember(NextResponse.redirect(new URL(`/${lang}/s/${store}/${parent}`, req.url)), req, seg);
   }
 
   // /en/s/<store> → /en/s/<store>/orders

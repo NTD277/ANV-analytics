@@ -3,7 +3,7 @@
 import { refresh, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { normalizeEmail } from "@/lib/admin-groups";
-import { assertSession } from "@/lib/auth/require";
+import { assertSession, hasSuperadmin } from "@/lib/auth/require";
 import { fmt, isLocale, type Locale } from "@/lib/i18n/config";
 import { statusMessages } from "@/lib/i18n/messages/status";
 import { connectMessages } from "@/lib/i18n/messages/stores";
@@ -12,6 +12,7 @@ import { adminGraphqlWithToken, deniedField, forgetToken, ShopifyError, testCred
 import { hasScope, RECOMMENDED_SCOPES } from "@/lib/shopify/status";
 import {
   canWriteStores,
+  envKeyOf,
   getStore,
   listStores,
   normalizeShopDomain,
@@ -20,16 +21,26 @@ import {
   upsertStore,
   type StoreConfig,
 } from "@/lib/stores/repository";
+import { REPORT_KEY_RE, testAppLovinKey, type AppLovinCheck } from "./applovin-check";
 
 /**
  * Connect page actions. Every action re-checks the session (proxy.ts is only optimistic).
  * Secrets arrive in the FormData, are used for one request each and are NEVER returned or logged —
  * results only carry shop facts, scope names and localized explanations.
+ * The AppLovin Report Key (field `applovinKey`) is a secret too: its test is ./applovin-check.ts. It is the super
+ * admin's only (the AppLovin report is: user's request 2026-12-01): for anyone else the field is ignored — no test, no
+ * change to a saved key — and no result says a word about AppLovin (`applovin` / `hasAppLovin` are left out).
  */
 
 /* ------------------------------------------------------------------ result types */
 
 export type ScopeCheck = { scope: string; granted: boolean };
+
+/**
+ * A store the test's domain already belongs to. `hasAppLovin`: it has a Report Key (only the flag, never the key) —
+ * given to the super admin only.
+ */
+export type ConfiguredStore = { source: "env" | "file"; id: string; hasAppLovin?: boolean };
 
 export type PayPalCheck = {
   ok: boolean;
@@ -51,7 +62,11 @@ export type ShopFacts = {
 
 export type TestResult =
   | { kind: "session"; message: string }
-  | { kind: "invalid"; field: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypalEmail" | "paypal"; message: string }
+  | {
+      kind: "invalid";
+      field: "domain" | "clientId" | "clientSecret" | "loginEmail" | "paypalEmail" | "paypal" | "applovinKey";
+      message: string;
+    }
   | {
       kind: "failed";
       domain: string;
@@ -60,7 +75,9 @@ export type TestResult =
       message: string;
       detail: string | null;
       paypal: PayPalCheck | null;
-      configured: { source: "env" | "file"; id: string } | null;
+      /** Super admin only (absent for everyone else). */
+      applovin?: AppLovinCheck | null;
+      configured: ConfiguredStore | null;
     }
   | {
       kind: "connected";
@@ -75,7 +92,9 @@ export type TestResult =
       shopifyql: { state: "ok" | "failed" | "skipped"; message: string | null; basicPlan: boolean };
       warnings: string[];
       paypal: PayPalCheck | null;
-      configured: { source: "env" | "file"; id: string } | null;
+      /** Super admin only (absent for everyone else). */
+      applovin?: AppLovinCheck | null;
+      configured: ConfiguredStore | null;
     };
 
 export type SaveState = { error?: string };
@@ -90,10 +109,6 @@ function langOf(fd: FormData): Locale {
 function field(fd: FormData, name: string, max: number): string {
   const v = fd.get(name);
   return typeof v === "string" ? v.trim().slice(0, max) : "";
-}
-
-function envKeyFor(domain: string): string {
-  return storeIdFromDomain(domain).toUpperCase().replace(/[^A-Z0-9]/g, "_");
 }
 
 /** Remove any echo of a secret from a message before it leaves the server (defensive). */
@@ -218,7 +233,7 @@ async function testPayPal(clientId: string, secret: string, sandbox: boolean, la
 
 type ShopifyOutcome =
   | { kind: "failed"; title: string; message: string; detail: string | null }
-  | Omit<Extract<TestResult, { kind: "connected" }>, "domain" | "envKey" | "paypal" | "configured">;
+  | Omit<Extract<TestResult, { kind: "connected" }>, "domain" | "envKey" | "paypal" | "applovin" | "configured">;
 
 async function probeShopify(domain: string, clientId: string, clientSecret: string, lang: Locale): Promise<ShopifyOutcome> {
   const t = connectMessages[lang];
@@ -309,8 +324,9 @@ async function probeShopify(domain: string, clientId: string, clientSecret: stri
 /* ------------------------------------------------------------------ actions */
 
 /**
- * Test credentials without saving them: token mint → shop/scopes probe (+ ShopifyQL probe) and,
- * when given, a PayPal token request. Called from the client with the form's FormData only.
+ * Test credentials without saving them: token mint → shop/scopes probe (+ ShopifyQL probe) and, when given, a PayPal
+ * token request and an AppLovin Report Key test (one read-only report GET), all in parallel. Called from the client
+ * with the form's FormData only.
  */
 export async function testConnection(formData: FormData): Promise<TestResult> {
   const lang = langOf(formData);
@@ -320,6 +336,8 @@ export async function testConnection(formData: FormData): Promise<TestResult> {
   } catch {
     return { kind: "session", message: t.sessionExpired };
   }
+  // the AppLovin section is the super admin's only: anyone else's `applovinKey` is ignored
+  const superadmin = await hasSuperadmin();
 
   const domain = normalizeShopDomain(field(formData, "domain", 300));
   const clientId = field(formData, "clientId", 200);
@@ -327,6 +345,7 @@ export async function testConnection(formData: FormData): Promise<TestResult> {
   const ppId = field(formData, "paypalClientId", 300);
   const ppSecret = field(formData, "paypalSecret", 300);
   const sandbox = formData.get("paypalSandbox") === "on";
+  const alKey = superadmin ? field(formData, "applovinKey", 300) : "";
 
   if (!domain) return { kind: "invalid", field: "domain", message: t.invalidDomain };
   if (!clientId) return { kind: "invalid", field: "clientId", message: t.requiredClientId };
@@ -336,18 +355,24 @@ export async function testConnection(formData: FormData): Promise<TestResult> {
   const paypalEmail = field(formData, "paypalEmail", 300);
   if (paypalEmail && !normalizeEmail(paypalEmail)) return { kind: "invalid", field: "paypalEmail", message: t.invalidPaypalEmail };
   if (Boolean(ppId) !== Boolean(ppSecret)) return { kind: "invalid", field: "paypal", message: t.paypalIncomplete };
+  if (alKey && !REPORT_KEY_RE.test(alKey)) return { kind: "invalid", field: "applovinKey", message: t.applovinKeyInvalid };
 
-  const [shopify, paypal, stores] = await Promise.all([
+  const [shopify, paypal, applovin, stores] = await Promise.all([
     probeShopify(domain, clientId, clientSecret, lang),
     ppId && ppSecret ? testPayPal(ppId, ppSecret, sandbox, lang) : Promise.resolve(null),
+    alKey ? testAppLovinKey(alKey, lang) : Promise.resolve(null),
     listStores(),
   ]);
   const existing = stores.find((s) => s.domain === domain);
   const common = {
     domain,
-    envKey: envKeyFor(domain),
+    // an env store's own <KEY> (its variables are added next to the existing ones), else one from the domain
+    envKey: envKeyOf(domain),
     paypal,
-    configured: existing ? { source: existing.source, id: existing.id } : null,
+    ...(superadmin ? { applovin } : {}),
+    configured: existing
+      ? { source: existing.source, id: existing.id, ...(superadmin ? { hasAppLovin: Boolean(existing.applovin) } : {}) }
+      : null,
   };
   return shopify.kind === "failed" ? { ...shopify, ...common } : { ...shopify, ...common };
 }
@@ -362,12 +387,15 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
     return { error: t.sessionExpired };
   }
   if (!canWriteStores()) return { error: t.saveReadonly };
+  // the AppLovin section is the super admin's only: anyone else's save leaves a saved Report Key as it is
+  const superadmin = await hasSuperadmin();
 
   const domain = normalizeShopDomain(field(formData, "domain", 300));
   const clientId = field(formData, "clientId", 200);
   const clientSecret = field(formData, "clientSecret", 500);
   const ppId = field(formData, "paypalClientId", 300);
   const ppSecret = field(formData, "paypalSecret", 300);
+  const alKey = superadmin ? field(formData, "applovinKey", 300) : "";
   if (!domain) return { error: t.invalidDomain };
   if (!clientId) return { error: t.requiredClientId };
   if (!clientSecret) return { error: t.requiredClientSecret };
@@ -376,6 +404,7 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
   const paypalEmail = field(formData, "paypalEmail", 300);
   if (paypalEmail && !normalizeEmail(paypalEmail)) return { error: t.invalidPaypalEmail };
   if (Boolean(ppId) !== Boolean(ppSecret)) return { error: t.paypalIncomplete };
+  if (alKey && !REPORT_KEY_RE.test(alKey)) return { error: t.applovinKeyInvalid };
 
   // the PayPal account it used until now (it may stop leading a shared one); a read error is upsertStore's to report
   const previous = await getStore(storeIdFromDomain(domain)).catch(() => null);
@@ -389,18 +418,24 @@ export async function saveStore(_prev: SaveState, formData: FormData): Promise<S
       clientId,
       clientSecret,
       paypal: ppId && ppSecret ? { clientId: ppId, clientSecret: ppSecret, sandbox: formData.get("paypalSandbox") === "on" } : null,
+      // Secrets are never pre-filled, so an empty Report Key keeps the saved one (undefined); only the Save card's
+      // "Remove the saved Report Key" checkbox (shown when the field is empty) removes it (null). Not the super admin:
+      // always kept (undefined).
+      applovin: !superadmin ? undefined : alKey ? { reportKey: alKey } : formData.get("applovinRemove") === "on" ? null : undefined,
     });
   } catch (e) {
     const code = e instanceof Error ? e.message : String(e);
     if (code === "ENV_MANAGED") return { error: t.saveEnvManaged };
     if (code === "INVALID_DOMAIN") return { error: t.invalidDomain };
     if (code.includes("APP_SECRET")) return { error: t.saveNoAppSecret };
-    return { error: fmt(t.saveFailed, { message: scrub(code, [clientSecret, ppSecret]) }) };
+    return { error: fmt(t.saveFailed, { message: scrub(code, [clientSecret, ppSecret, alKey]) }) };
   }
 
   const id = saved.id;
   forgetToken(id); // never reuse a token minted with the previous credentials
-  updateTag(`store:${id}`); // drop a cached "not ready" status from earlier credentials
+  // drop a cached "not ready" status from earlier credentials — and AppLovin reports read with an earlier Report Key
+  // (lib/applovin/report.ts tags them `store:<id>` too)
+  updateTag(`store:${id}`);
   expirePaypalCredentials(previous, saved); // …and a hold schedule read with the previous PayPal credentials
   redirect(`/${lang}/s/${id}/orders`);
 }

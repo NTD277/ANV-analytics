@@ -18,6 +18,16 @@ export type PayPalCredentials = {
   sandbox: boolean;
 };
 
+/**
+ * AppLovin's read-only Report Key (ads.applovin.com → account → Keys → "Report Key"): SHOPIFY_STORE_<KEY>_REPORTING_KEY,
+ * or the Connect page's "Report Key AppLovin" field (encrypted in data/stores.json). It travels in AppLovin's query
+ * string, so it is as secret as a password: lib/applovin/* reads it inside the cache scope only and masks it from
+ * every message; only `PublicStore.hasAppLovin` (a boolean) ever leaves the server.
+ */
+export type AppLovinCredentials = {
+  reportKey: string;
+};
+
 export type StoreConfig = {
   /** URL slug, derived from the myshopify subdomain. */
   id: string;
@@ -41,6 +51,8 @@ export type StoreConfig = {
   paypal?: PayPalCredentials;
   /** Set when this store shares its PayPal account with other configured stores (see linkPaypalAccounts). */
   paypalAccount?: PaypalAccount;
+  /** AppLovin Report Key: shows the "AppLovin report" page (lib/applovin/report.ts). */
+  applovin?: AppLovinCredentials;
   /** Google Sheets destination of the transactions "Export to Sheets" (env stores only); monthly=false opts out of the daily cron. */
   sheet?: { spreadsheet?: string; tab?: string; monthly?: boolean };
   /** Google Sheets destination of the Orders export (env stores only); monthly=false opts out of the daily cron. */
@@ -188,6 +200,8 @@ export type PublicStore = {
   paypalSharedWith: string[] | null;
   /** The store whose credentials read this store's PayPal account (itself unless shared). */
   paypalSource: string;
+  /** An AppLovin Report Key is configured (never the key, nor any part of it: it isn't an id like the client ID). */
+  hasAppLovin: boolean;
   source: "env" | "file";
   createdAt: string;
 };
@@ -204,6 +218,7 @@ export function toPublicStore(s: StoreConfig): PublicStore {
     paypalSandbox: Boolean(s.paypal?.sandbox),
     paypalSharedWith: isPaypalShared(s) ? s.paypalAccount!.stores : null,
     paypalSource: s.paypalAccount?.lead ?? s.id,
+    hasAppLovin: Boolean(s.applovin?.reportKey),
     source: s.source,
     createdAt: s.createdAt,
   };
@@ -286,6 +301,8 @@ type FileStore = {
   clientId: string;
   clientSecretEnc: string;
   paypal?: { clientId: string; clientSecretEnc: string; sandbox: boolean };
+  /** The AppLovin Report Key, encrypted like the secrets (encryptSecret, APP_SECRET). */
+  applovin?: { reportKeyEnc: string };
   createdAt: string;
 };
 type FileShape = { version: 1; stores: FileStore[] };
@@ -358,6 +375,18 @@ async function readFileStores(): Promise<StoreConfig[]> {
         );
       }
     }
+    // like PayPal: an undecryptable key drops the key (no AppLovin page), not the store
+    let applovin: AppLovinCredentials | undefined;
+    if (s.applovin?.reportKeyEnc) {
+      try {
+        const reportKey = decryptSecret(s.applovin.reportKeyEnc);
+        if (reportKey) applovin = { reportKey };
+      } catch (e) {
+        console.error(
+          `[stores] ${s.domain}: ignoring its AppLovin Report Key, the saved key can't be decrypted. (${(e as Error).message})`,
+        );
+      }
+    }
     stores.push({
       id: s.id,
       domain: s.domain,
@@ -367,6 +396,7 @@ async function readFileStores(): Promise<StoreConfig[]> {
       clientId: s.clientId,
       clientSecret,
       paypal,
+      applovin,
       source: "file",
       createdAt: s.createdAt,
     });
@@ -391,6 +421,8 @@ type EnvStore = {
   ordersSheet?: { spreadsheet?: string; monthly?: boolean };
   /** Spreadsheet ID or URL for the PayPal exports (default GOOGLE_PAYPAL_SHEET_ID). */
   paypalSheet?: PaypalSheetConfig;
+  /** AppLovin Report Key (SHOPIFY_STORE_<KEY>_REPORTING_KEY). */
+  applovin?: { reportKey?: string };
 };
 
 let envCache: { raw: string; stores: StoreConfig[] } | null = null;
@@ -405,6 +437,7 @@ let envCache: { raw: string; stores: StoreConfig[] } | null = null;
  *             SHOPIFY_STORE_<KEY>_ORDERS_SHEET_ID, SHOPIFY_STORE_<KEY>_ORDERS_SHEET_MONTHLY (Orders → Google Sheets)
  *             SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID, SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY (PayPal → Google Sheets),
  *             SHOPIFY_STORE_<KEY>_PAYPAL_ACCOUNT_SHEET_MONTHLY (the PayPal account's daily export)
+ *             SHOPIFY_STORE_<KEY>_REPORTING_KEY (AppLovin Report Key: the "AppLovin report" page; mark it Sensitive)
  * Legacy/alternative: SHOPIFY_STORES = JSON array of EnvStore.
  */
 function collectPrefixedEnvStores(): EnvStore[] {
@@ -445,9 +478,23 @@ function collectPrefixedEnvStores(): EnvStore[] {
               accountMonthly: !/^(0|false|off|no)$/i.test(env("PAYPAL_ACCOUNT_SHEET_MONTHLY") ?? ""),
             }
           : undefined,
+      applovin: env("REPORTING_KEY") ? { reportKey: env("REPORTING_KEY") } : undefined,
     });
   }
   return out.sort((a, b) => a.domain.localeCompare(b.domain));
+}
+
+/**
+ * The SHOPIFY_STORE_<KEY>_ key of a store configured from env vars (its _DOMAIN normalizes to `domain`), else the key
+ * the Connect page would suggest for it (the myshopify subdomain, uppercased, "-" → "_"). Variable NAMES only — for
+ * setup instructions such as "add SHOPIFY_STORE_SOL_REPORTING_KEY"; never reads a value other than the domains.
+ */
+export function envKeyOf(domain: string): string {
+  for (const [name, value] of Object.entries(process.env)) {
+    const m = name.match(/^SHOPIFY_STORE_([A-Z0-9_]+?)_DOMAIN$/);
+    if (m && value && normalizeShopDomain(value) === domain) return m[1];
+  }
+  return storeIdFromDomain(domain).toUpperCase().replace(/[^A-Z0-9]/g, "_");
 }
 
 function readEnvStores(): StoreConfig[] {
@@ -491,6 +538,7 @@ function readEnvStores(): StoreConfig[] {
       paypalSheet: s.paypalSheet
         ? { spreadsheet: s.paypalSheet.spreadsheet, monthly: s.paypalSheet.monthly, accountMonthly: s.paypalSheet.accountMonthly }
         : undefined,
+      applovin: typeof s.applovin?.reportKey === "string" && s.applovin.reportKey.trim() ? { reportKey: s.applovin.reportKey.trim() } : undefined,
       source: "env",
       createdAt: "1970-01-01T00:00:00.000Z",
     });
@@ -546,6 +594,11 @@ export type UpsertStoreInput = {
   /** Empty string on edit = keep the existing secret. */
   clientSecret: string;
   paypal?: { clientId: string; clientSecret: string; sandbox: boolean } | null;
+  /**
+   * AppLovin Report Key, PayPal's semantics: null removes it, undefined keeps the saved one, and an empty `reportKey`
+   * keeps the saved one too (the Connect form never pre-fills secrets).
+   */
+  applovin?: { reportKey: string } | null;
 };
 
 export async function upsertStore(input: UpsertStoreInput): Promise<StoreConfig> {
@@ -571,6 +624,10 @@ export async function upsertStore(input: UpsertStoreInput): Promise<StoreConfig>
       paypal = { clientId: input.paypal.clientId, clientSecretEnc: enc, sandbox: input.paypal.sandbox };
     }
 
+    let applovin = existing?.applovin;
+    if (input.applovin === null) applovin = undefined;
+    else if (input.applovin?.reportKey.trim()) applovin = { reportKeyEnc: encryptSecret(input.applovin.reportKey.trim()) };
+
     const record: FileStore = {
       id,
       domain,
@@ -580,6 +637,7 @@ export async function upsertStore(input: UpsertStoreInput): Promise<StoreConfig>
       clientId: input.clientId.trim(),
       clientSecretEnc,
       paypal,
+      applovin,
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
     return existing ? stores.map((s) => (s.id === id ? record : s)) : [...stores, record];

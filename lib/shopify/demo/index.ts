@@ -32,6 +32,8 @@ export function demoStoreConfig(): StoreConfig | null {
     clientId: "demo",
     clientSecret: "demo",
     paypal: { clientId: "demo", clientSecret: "demo", sandbox: true },
+    // shows the "AppLovin report" page, read from lib/applovin/demo.ts fixtures (AppLovin is never called)
+    applovin: { reportKey: "demo" },
     sheet: { monthly: false }, // fixture data never goes to the real sheet automatically
     source: "env",
     createdAt: "2026-01-01T00:00:00.000Z",

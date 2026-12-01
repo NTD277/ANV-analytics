@@ -55,7 +55,11 @@ const FIXED_IN_SHOPIFY_ADMIN = new Set<string>(["shop_inactive", "shop_forbidden
 
 /**
  * Failures that won't go away by waiting: everything above, a query over Shopify's cost limit, a rejected date
- * range, and PayPal's configuration / permission errors (lib/paypal/client.ts PaypalErrorCode).
+ * range, PayPal's configuration / permission errors (lib/paypal/client.ts PaypalErrorCode), and AppLovin's
+ * (lib/applovin/client.ts AppLovinErrorCode): no Report Key ("not_configured"), a request AppLovin refuses — an unknown
+ * column, a start beyond its lookback ("invalid_request"). A wrong Report Key is "unauthorized" (fixed on Connect, or
+ * in the SHOPIFY_STORE_<KEY>_REPORTING_KEY env var); AppLovin's "rate_limited", "timeout", "network", "server" and
+ * "generic" are transient.
  */
 const PERMANENT = new Set<string>([
   ...FIXED_ON_CONNECT,
@@ -65,9 +69,10 @@ const PERMANENT = new Set<string>([
   "not_configured",
   "forbidden",
   "too_large",
+  "invalid_request",
 ]);
 
-/** Rate limits (Shopify "throttled", PayPal "rate_limited"): retried after a few seconds. */
+/** Rate limits (Shopify "throttled", PayPal's and AppLovin's "rate_limited"): retried after a few seconds. */
 const RATE_LIMITED = new Set<string>(["throttled", "rate_limited"]);
 
 /** How long a throttled failure stays cached (= next.config.ts shopifyThrottled.revalidate): a retry sooner gets it again. */

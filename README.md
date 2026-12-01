@@ -1,6 +1,6 @@
 # Store Analytics
 
-Dashboard nội bộ cho nhiều store Shopify: danh sách store + so sánh KPI, Orders, Analytics (ShopifyQL), Payouts / Order transactions (Shopify Payments, có Export CSV như Shopify), PayPal. Giao diện EN / VI.
+Dashboard nội bộ cho nhiều store Shopify: danh sách store + so sánh KPI, Orders, Analytics (ShopifyQL), Báo cáo AppLovin (quảng cáo), Payouts / Order transactions (Shopify Payments, có Export CSV như Shopify), PayPal. Giao diện EN / VI.
 
 Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: thông tin store nằm trong biến môi trường.
 
@@ -9,7 +9,7 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | Biến | Bắt buộc | Ghi chú |
 |---|---|---|
 | `APP_PASSWORD` | ✅ | Mật khẩu đăng nhập app, **tối thiểu 12 ký tự** — nên là chuỗi ngẫu nhiên dài (cùng lệnh tạo như `APP_SECRET`), không phải tên store + năm. Ngắn hơn → đăng nhập bị tắt. Đổi mật khẩu + redeploy = đăng xuất mọi người. Vercel: đánh dấu **Sensitive** |
-| `APP_PASSWORD_SUPERADMIN` | | Mật khẩu super admin, nhập ở **cùng ô đăng nhập**: đăng nhập bằng mật khẩu này mới thấy mục **Tài khoản PayPal**; đăng nhập bằng `APP_PASSWORD` thì mục này bị ẩn hoàn toàn. **Tối thiểu 12 ký tự** và **khác** `APP_PASSWORD`; chưa đặt / ngắn hơn / trùng → không ai thấy mục này. Xem [Mật khẩu super admin](#mật-khẩu-super-admin-mục-tài-khoản-paypal). Vercel: **Sensitive** |
+| `APP_PASSWORD_SUPERADMIN` | | Mật khẩu super admin, nhập ở **cùng ô đăng nhập**: đăng nhập bằng mật khẩu này mới thấy mục **Tài khoản PayPal** và **Báo cáo AppLovin**; đăng nhập bằng `APP_PASSWORD` thì hai mục này bị ẩn hoàn toàn. **Tối thiểu 12 ký tự** và **khác** `APP_PASSWORD`; chưa đặt / ngắn hơn / trùng → không ai thấy hai mục này. Xem [Mật khẩu super admin](#mật-khẩu-super-admin-mục-tài-khoản-paypal). Vercel: **Sensitive** |
 | `APP_SECRET` | ✅ | Chuỗi ngẫu nhiên **tối thiểu 32 ký tự**: ký cookie đăng nhập **và** mã hoá `data/stores.json` (store lưu từ trang Connect, chỉ local / VPS). Ngắn hơn → đăng nhập bị tắt. Đừng đổi chỉ để đăng xuất mọi người (xem [Bảo mật đăng nhập](#bảo-mật-đăng-nhập)). Tạo: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
 | `SESSION_VERSION` | | Tuỳ chọn (mặc định `1`). Tăng lên (`2`, `3`, …) rồi redeploy để đăng xuất mọi phiên đang mở mà không phải đổi mật khẩu |
 | `SHOPIFY_STORE_<KEY>_DOMAIN` | ✅ / store | Domain `xxx.myshopify.com` (không dùng tên miền riêng) |
@@ -20,6 +20,7 @@ Next.js 16.4 (Cache Components + Partial Prefetching), không cần database: th
 | `SHOPIFY_STORE_<KEY>_PAYPAL_EMAIL` | | Email của tài khoản PayPal nhận tiền PayPal / payout của store (thường khác `LOGIN_EMAIL`). Hiện dưới tên store ở trang chủ và cạnh tiêu đề "Tài khoản PayPal" ở trang PayPal. API PayPal không trả về email này nên phải khai báo; không cần Client ID / Secret |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_CLIENT_ID` / `_PAYPAL_CLIENT_SECRET` | | PayPal REST app (Live) của tài khoản PayPal Business gắn với store, bật **Transaction search** |
 | `SHOPIFY_STORE_<KEY>_PAYPAL_SANDBOX` | | `1` nếu dùng sandbox |
+| `SHOPIFY_STORE_<KEY>_REPORTING_KEY` | | **Report Key** của tài khoản AppLovin chạy quảng cáo cho store: ads.applovin.com → bấm tên tài khoản (góc trên bên phải) → **Keys** → **Report Key** (không phải Conversion API key hay Event key). Chỉ đọc được báo cáo. **Sensitive**. Có key thì store có mục **Báo cáo AppLovin** trên thanh bên (chỉ super admin thấy). Xem [Báo cáo AppLovin](#báo-cáo-applovin) |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | cho Export to Sheets | Toàn bộ nội dung file JSON key của Google service account (hoặc chuỗi base64 của nó). Sensitive. Xem [Export to Google Sheets](#export-to-google-sheets) |
 | `GOOGLE_SHEET_ID` | cho Export to Sheets | ID hoặc nguyên link của Google Sheet nhận dữ liệu (dùng chung cho mọi store) |
 | `SHOPIFY_STORE_<KEY>_SHEET_ID` | | Tuỳ chọn: sheet riêng cho store này (ghi đè `GOOGLE_SHEET_ID`) |
@@ -52,7 +53,7 @@ Trên Vercel: Settings → Environment Variables → dán cả khối `.env` →
 3. Installs → Install app → chọn store.
 4. Đổi scope sau này = release version mới **và** duyệt lại trên store.
 
-Trang **Connect store** (`/en/connect`) kiểm tra domain + Client ID + secret (không lưu) và tạo sẵn khối biến môi trường để dán vào Vercel.
+Trang **Connect store** (`/en/connect`) kiểm tra domain + Client ID + secret (không lưu) và tạo sẵn khối biến môi trường để dán vào Vercel. Hai mục tuỳ chọn được kiểm tra cùng lúc: **PayPal** (lấy token) và **Report Key AppLovin** (chỉ hiện khi đăng nhập bằng mật khẩu super admin; gọi thử báo cáo của hôm qua, chỉ đọc; key sai → "AppLovin từ chối key này (403 Authentication Failed)"). Khối biến môi trường có thêm `SHOPIFY_STORE_<KEY>_REPORTING_KEY` khi nhập key. Store đã có biến môi trường thì khối dùng đúng `<KEY>` đang có (vd. `SOL`). Trên local / VPS, key được lưu mã hoá trong `data/stores.json`; lưu lại mà để trống ô Report Key thì key cũ được giữ, muốn xoá thì tick "Xoá Report Key AppLovin đã lưu" ở thẻ Lưu. Danh sách store ở cuối trang có nhãn **AppLovin** cho store đã có key. Đăng nhập bằng mật khẩu thường thì trang này không có gì về AppLovin (không ô, không nhãn, không hướng dẫn) và lưu lại store không đụng tới key đã lưu.
 
 Trang chủ (**Tất cả cửa hàng**), menu chọn store trên thanh trên cùng và hộp thoại **Xuất tất cả cửa hàng** nhóm các store theo **email đăng nhập Shopify của chủ store** — khai báo bằng `SHOPIFY_STORE_<KEY>_LOGIN_EMAIL` (hoặc ô "Email đăng nhập Shopify của chủ cửa hàng" ở trang Kết nối cửa hàng). App không tự lấy email này từ Shopify (ở mọi gói): Shopify chỉ cho app đọc chủ tài khoản (`shop.accountOwner`, cần scope `read_users`) ở store gói **Plus / Advanced**, các store hiện tại đều không đọc được; "Store email" trong Settings → General là email liên hệ, không phải email login, nên không dùng. Nhóm xếp theo email; store chưa khai báo nằm cuối, nhóm "Chưa khai báo email đăng nhập". Chưa store nào khai báo thì không hiện nhóm.
 
@@ -194,6 +195,33 @@ Chung cho mọi trang có nút **Làm mới**: dòng dưới tiêu đề ghi d�
 - Khoảng ngày có hôm nay được lưu tạm 5 phút, các khoảng khác 15 phút.
 - **Tổng doanh số theo sản phẩm**: 8 sản phẩm đầu + "Khác".
 
+### Báo cáo AppLovin
+
+Mục **Báo cáo AppLovin** nằm ngay dưới **Phân tích** trên thanh bên, **chỉ hiện ở store có Report Key AppLovin** (`SHOPIFY_STORE_<KEY>_REPORTING_KEY`, hoặc ô Report Key AppLovin ở trang Kết nối cửa hàng; hiện tại chỉ SOL có). **Chỉ super admin** (đăng nhập bằng [mật khẩu super admin](#mật-khẩu-super-admin-mục-tài-khoản-paypal)) mới thấy: đăng nhập bằng `APP_PASSWORD` thì không có mục này trên thanh bên, gõ thẳng URL `/s/<store>/applovin` thì chuyển về trang Phân tích, CSV và danh sách giá trị bộ lọc trả 404. Mở thẳng URL `/s/<store>/applovin` của store chưa có key → trang hướng dẫn lấy key. Bố cục giống trang **Reporting** của AppLovin: bộ chọn ngày, Save report / Share, thẻ **Customize filters**, rồi bảng kết quả với thanh công cụ.
+
+- **Giờ UTC**: ngày, giờ và "Hôm nay" tính theo **UTC** như dashboard AppLovin, không theo múi giờ của store. Tiền là **USD** như AppLovin trả về (không quy đổi).
+- **Khoảng ngày**: Today, Yesterday, This week (bắt đầu thứ Hai), Last week, This month, Last month, Last 7 days, Last 30 days (hai mục này **không** tính hôm nay, giống AppLovin), Year to date, hoặc tự chọn. Mặc định **Today**.
+- **Real time / Cohort** (thanh công cụ của bảng):
+  - **Real time** (mặc định): lượt mua tính vào **ngày nó xảy ra**. Dùng để xem chi tiêu thực tế; số của một ngày đã qua gần như không đổi.
+  - **Cohort**: lượt mua tính về **ngày quảng cáo được hiển thị**. Dùng để đánh giá hiệu quả chi tiêu của từng ngày; D7 của các ngày gần đây còn tăng tiếp tới 8 ngày sau. Impressions và Spend cũng lệch nhẹ so với Real time.
+- **Attribution reporting**: **Clicks and views** (mặc định: tính cả lượt mua trong 1 ngày sau khi *xem* quảng cáo) hoặc **Clicks** (chỉ sau khi click). Impressions, Clicks và Spend giống nhau ở hai chế độ; chỉ số mua hàng ở Clicks luôn ≤ Clicks and views. Đổi chế độ không ảnh hưởng tới cách AppLovin tối ưu hay tính tiền quảng cáo.
+- **Customize filters** (giống AppLovin: chọn xong bấm **▶ Run** — giao diện tiếng Việt ghi **Chạy** — mới áp dụng; **Clear** (**Xoá**) đưa về mặc định). Thẻ này **thu gọn sẵn** khi mở trang và tự thu gọn lại sau khi bấm Run; dòng tiêu đề vẫn ghi đang nhóm theo gì và có bao nhiêu bộ lọc, bấm vào để mở. **Mặc định nhóm theo Date range + Campaign** (URL không có `group` = `group=date,campaign`). Mỗi dòng có ô **Group by** (tách bảng theo cột đó) và **Filter by**:
+  - Date range: nhóm theo day / week (thứ Hai → Chủ nhật, ghi `2026-11-23 - 2026-11-29`) / month.
+  - Hour (UTC), Goal type (CPP / ROAS), Day target (Day 0 / Day 7), Audience strategy, Target event, Country / Region: is / is not.
+  - Campaign, Creative set: is / is not (chọn từ danh sách) hoặc **contains** (gõ chữ, không phân biệt hoa thường; dấu phẩy = một trong các chữ).
+  - Bỏ hết Group by → chỉ còn dòng **Total**.
+  - Các nút còn lại (khoảng ngày, Attribution, Columns, Cohort / Real time, sắp xếp khi bấm tiêu đề cột, số dòng mỗi trang 25 / 50 / 100 / 200, chuyển trang) áp dụng ngay.
+- **Cột**: mặc định Impressions, Spend, CPM, CPC, D0 purchases, D0 purchase rev, D7 purchase rev, D0 ROAS, D7 ROAS. Nút **Columns** thêm / bớt các cột khác (Clicks, CTR, purchases / revenue / ROAS / CPP theo D0, D1, D3, D7, D14, D28, khách hàng mới NC…, AOV, NV%), mỗi cột có giải thích lấy từ AppLovin. **Tên cột và chỉ số giữ tiếng Anh như AppLovin ở cả hai ngôn ngữ**; phần còn lại của trang theo ngôn ngữ app.
+- **Cách tính**: chỉ lấy từ AppLovin các số cộng được (lượt, tiền); mọi tỷ lệ (CPM = Spend / Impressions × 1000, CPC, CTR, ROAS, CPP, AOV, NC%) được **tính lại từ tổng** ở từng dòng và dòng **Total** (không cộng hay lấy trung bình các tỷ lệ). Đã so khớp với số của AppLovin. Riêng **NV%** không tính lại được, nên chỉ hiện ở dòng ứng với đúng một dòng của AppLovin, còn dòng gộp và Total là "—". Dòng mà mọi chỉ số đều bằng 0 bị bỏ.
+- **Giới hạn của API AppLovin**:
+  - Chỉ có dữ liệu **88 ngày gần nhất** (ngày bắt đầu ≥ hôm nay − 88); dữ liệu **theo giờ** (Hour (UTC)) chỉ có **30 ngày gần nhất**, tính cả hôm nay. Chọn xa hơn thì trang tự dời ngày bắt đầu và ghi rõ; nếu **cả** khoảng ngày nằm ngoài giới hạn (ví dụ Last month theo giờ vào cuối tháng) thì trang báo không có dữ liệu và giải thích, chứ không hiện số của một ngày khác. Link (sắp xếp, trang, Share, ▶ Run) luôn giữ đúng ngày bạn đã chọn.
+  - **Cột và bộ lọc bị ẩn**: View product, Add to cart, Initiate checkout và các bộ lọc Is Dynamic Catalog, Bidding strategy, Tracking platform, Destination URL **không có** trong API Reporting mà Report Key đọc được: dashboard AppLovin lấy chúng từ API nội bộ cần đăng nhập. Đã thử khoảng 450 tên cột, tất cả đều bị từ chối. Vì vậy trang ẩn chúng, kèm một dòng ghi chú.
+- **Save report**: lưu báo cáo đang xem (ngày, chế độ, bộ lọc, cột, sắp xếp) với một cái tên, **trên trình duyệt đang dùng**, riêng cho từng store. Máy hoặc trình duyệt khác không thấy, và xoá dữ liệu trình duyệt là mất. **Share**: sao chép link của báo cáo đang xem (mọi lựa chọn nằm trong URL); người nhận phải đăng nhập app.
+- **Export (biểu tượng tải xuống)**: file CSV gồm **toàn bộ bảng đã lọc** (mọi trang), đúng các cột đang hiện theo thứ tự đang hiện, tiêu đề tiếng Anh như AppLovin, dòng Total ở cuối. Tên file `applovin_report_<store>_<from>_<to>.csv`.
+- **Cache và giới hạn gọi API**: khoảng ngày có hôm nay được lưu tạm 1 phút, các khoảng khác 15 phút. Đổi sắp xếp, trang, cột hay nhóm tuần / tháng **không** gọi lại AppLovin. Mỗi Report Key gọi AppLovin cách nhau ít nhất 1 giây (trên mỗi instance); khi bị giới hạn (429) thì thử lại 1 lần sau 3 giây.
+- **Bảo mật**: Report Key chỉ nằm trên server, không bao giờ gửi xuống trình duyệt hay ghi log. AppLovin nhận key trong URL, nên app đặt `api_key` ở **cuối** URL và che key (`***`) trong mọi thông báo lỗi. Key chỉ đọc được báo cáo, không sửa được chiến dịch.
+- Store demo (`DEMO_STORE=1`) có dữ liệu AppLovin giả và không gọi AppLovin.
+
 ### Khoản thanh toán (Shopify Payments)
 
 - Thẻ tóm tắt: **Số dư**, **Khoản thanh toán tiếp theo**, **Đã về ngân hàng** trong khoảng ngày đang chọn, và **Shopify đang tạm giữ ≈** (chỉ hiện khi có): ước tính = tổng `summary.reservedFundsGross` của mọi khoản thanh toán + các dòng tạm giữ chưa vào khoản nào; lưu tạm 15 phút.
@@ -210,8 +238,8 @@ Chung cho mọi trang có nút **Làm mới**: dòng dưới tiêu đề ghi d�
 
 ## Điều hướng và trang sản phẩm
 
-- **Thanh bên trái** có ở mọi trang (điện thoại: nút ☰ ở góc trái thanh trên). Tab đầu là **Tất cả cửa hàng** (trang chủ), rồi các trang của cửa hàng đang xem: Đơn hàng, Phân tích, Khoản thanh toán, Giao dịch, PayPal, Tài khoản PayPal (chỉ khi đăng nhập bằng mật khẩu super admin). Ở trang không thuộc cửa hàng nào (trang chủ, Kết nối cửa hàng), phần cửa hàng hiện cửa hàng xem gần nhất (nhớ trên trình duyệt đó). **Kết nối cửa hàng** nằm cuối thanh.
-- **Ô tìm cửa hàng** ở thanh trên (thay cho nút đổi cửa hàng): gõ một phần tên, domain, email login hoặc email PayPal (không cần dấu); ↑/↓ + Enter hoặc bấm để mở. Ô trống thì liệt kê mọi cửa hàng theo email đăng nhập. Đổi cửa hàng giữ nguyên mục đang xem (đơn hàng → đơn hàng, Tài khoản PayPal → Tài khoản PayPal) và các bộ lọc không phụ thuộc cửa hàng (khoảng ngày, tab xem, bộ lọc trạng thái, sắp xếp), nhưng không giữ từ khoá tìm kiếm, thẻ (tag) hay số trang. Đang ở một đơn / khoản thanh toán / sản phẩm thì sang danh sách tương ứng của cửa hàng kia. Phím tắt: `/` hoặc Ctrl/⌘ + K.
+- **Thanh bên trái** có ở mọi trang (điện thoại: nút ☰ ở góc trái thanh trên). Tab đầu là **Tất cả cửa hàng** (trang chủ), rồi các trang của cửa hàng đang xem: Đơn hàng, Phân tích, **Báo cáo AppLovin** (chỉ super admin, ở store có Report Key AppLovin), Khoản thanh toán, Giao dịch, PayPal, Tài khoản PayPal (chỉ khi đăng nhập bằng mật khẩu super admin). Ở trang không thuộc cửa hàng nào (trang chủ, Kết nối cửa hàng), phần cửa hàng hiện cửa hàng xem gần nhất (nhớ trên trình duyệt đó). **Kết nối cửa hàng** nằm cuối thanh.
+- **Ô tìm cửa hàng** ở thanh trên (thay cho nút đổi cửa hàng): gõ một phần tên, domain, email login hoặc email PayPal (không cần dấu); ↑/↓ + Enter hoặc bấm để mở. Ô trống thì liệt kê mọi cửa hàng theo email đăng nhập. Đổi cửa hàng giữ nguyên mục đang xem (đơn hàng → đơn hàng, Tài khoản PayPal → Tài khoản PayPal, Báo cáo AppLovin → Báo cáo AppLovin) và các bộ lọc không phụ thuộc cửa hàng (khoảng ngày, tab xem, bộ lọc trạng thái, sắp xếp; ở Báo cáo AppLovin: khoảng ngày, Real time / Cohort, Attribution, Group by, cột, sắp xếp, số dòng mỗi trang), nhưng không giữ từ khoá tìm kiếm, thẻ (tag), số trang hay giá trị lọc của AppLovin (campaign, creative set… thuộc riêng một tài khoản). Cửa hàng kia chưa có Report Key thì trang AppLovin hiện hướng dẫn lấy key. Đang ở một đơn / khoản thanh toán / sản phẩm thì sang danh sách tương ứng của cửa hàng kia. Phím tắt: `/` hoặc Ctrl/⌘ + K.
 - **Trang sản phẩm (chỉ xem)**: bấm tên hoặc ảnh sản phẩm trong đơn hàng → `/s/<store>/products/<id>`: ảnh, mô tả, biến thể (giá, giá so sánh, tồn kho — tối đa 250 biến thể), trạng thái, danh mục / loại / nhà cung cấp / bộ sưu tập / thẻ, SEO. Không sửa được; nút **Mở trong Shopify admin** để sửa. Mũi tên quay lại về đúng đơn hàng (và danh sách đơn với bộ lọc cũ). Không có danh sách sản phẩm trên thanh bên. Cần quyền `read_products` (mọi store đang có); sản phẩm đã xoá thì đơn hàng không có link.
 
 ## Chạy local
@@ -236,12 +264,15 @@ Local (không phải Vercel) có thể lưu store ngay trong trang Connect: secr
 
 ### Mật khẩu super admin (mục Tài khoản PayPal)
 
+Dùng cho hai mục: **Tài khoản PayPal** và **Báo cáo AppLovin** (từ 2026-12-01).
+
 - Trang đăng nhập chỉ có một ô mật khẩu, nhận cả hai mật khẩu và trông y hệt nhau, nên người dùng mật khẩu thường không biết có mật khẩu thứ hai.
 - Đăng nhập bằng `APP_PASSWORD` → mục **Tài khoản PayPal** không tồn tại: không có trong thanh bên, link "Xem toàn bộ tài khoản PayPal" ở trang PayPal bị ẩn, gõ thẳng URL `/s/<store>/paypal/account` thì chuyển về trang PayPal, các bản xuất của mục này trả 404.
-- Đăng nhập bằng `APP_PASSWORD_SUPERADMIN` → thấy đầy đủ mọi thứ, kể cả mục Tài khoản PayPal. Thêm cookie `sa_superadmin`, thời hạn bằng phiên đăng nhập (30 ngày); Đăng xuất xoá cả hai. Đăng nhập lại bằng mật khẩu thường trên cùng trình duyệt thì trở về quyền thường.
+- Đăng nhập bằng `APP_PASSWORD` → mục **Báo cáo AppLovin** cũng không tồn tại: không có trên thanh bên, URL `/s/<store>/applovin` chuyển về trang Phân tích, CSV / danh sách giá trị trả 404, trang Kết nối cửa hàng không có ô Report Key AppLovin.
+- Đăng nhập bằng `APP_PASSWORD_SUPERADMIN` → thấy đầy đủ mọi thứ, kể cả mục Tài khoản PayPal và Báo cáo AppLovin. Thêm cookie `sa_superadmin`, thời hạn bằng phiên đăng nhập (30 ngày); Đăng xuất xoá cả hai. Đăng nhập lại bằng mật khẩu thường trên cùng trình duyệt thì trở về quyền thường.
 - Cookie ký bằng khoá tạo từ `APP_SECRET` + hash của `APP_PASSWORD_SUPERADMIN` + `SESSION_VERSION`: đổi mật khẩu này (hoặc tăng `SESSION_VERSION`) rồi **Redeploy** → mọi phiên super admin trở thành phiên thường.
 - Cron (`/api/...`) không bị ảnh hưởng. Trang **PayPal** của từng store (giao dịch của riêng store) vẫn xem được bằng mật khẩu thường.
-- Mật khẩu super admin chưa đặt, ngắn hơn 12 ký tự hoặc trùng `APP_PASSWORD` → không ai thấy mục này (server ghi cảnh báo `[auth]` khi đăng nhập nếu đặt sai).
+- Mật khẩu super admin chưa đặt, ngắn hơn 12 ký tự hoặc trùng `APP_PASSWORD` → không ai thấy hai mục này (server ghi cảnh báo `[auth]` khi đăng nhập nếu đặt sai).
 
 ## Kiến trúc nhanh
 
@@ -252,4 +283,11 @@ Local (không phải Vercel) có thể lưu store ngay trong trang Connect: secr
 - `lib/shopify/transactions-export.ts` + `.../payouts/transactions/export/route.ts` — Export CSV 17 cột giống Shopify, stream từng trang 250 dòng.
 - `lib/google/sheets.ts` + `lib/shopify/transactions-sheet.ts` + `.../payouts/transactions/sheet/route.ts` — Export to Sheets: service account (JWT, không cần SDK), upsert theo Transaction ID, tiến độ trả về dạng NDJSON.
 - `lib/paypal/*` — PayPal Transaction Search + Balances API.
+- `lib/applovin/*` — Báo cáo AppLovin (Web Reporting API `GET r.applovin.com/webReport`, chỉ đọc):
+  - `client.ts`: gọi API với `api_key` ở cuối URL, không dùng cache option của Next (log dev sẽ in cả URL), che key trong mọi lỗi; hàng đợi mỗi key (≥ 1 giây giữa hai lần gọi), thử lại 1 lần khi 429; mã lỗi cố định (`unauthorized`, `invalid_request`, `rate_limited`, …).
+  - `params.ts`: trạng thái trên URL (ngày, chế độ, bộ lọc, cột, sắp xếp, trang), giới hạn 88 / 30 ngày.
+  - `columns.ts`: danh mục cột và công thức tỷ lệ.
+  - `report.ts`: `'use cache'` (tag `store:<id>`, `applovin:<id>`; key đọc **bên trong** hàm cache, không bao giờ là tham số), gộp tuần / tháng, lọc giờ / Goal type / Target event, sắp xếp, phân trang.
+  - `export.ts`: CSV. `demo.ts`: dữ liệu giả của store demo.
+  - Trang ở `app/[lang]/(app)/s/[store]/applovin/` (kèm route `values` cho danh sách giá trị của bộ lọc và `export` cho CSV); kiểm tra key ở trang Connect: `app/[lang]/(app)/connect/applovin-check.ts`.
 - Trang shell tĩnh hiện ngay, dữ liệu stream vào theo từng khối (`<Suspense>`).

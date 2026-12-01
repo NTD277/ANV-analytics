@@ -9,7 +9,7 @@ export const common = defineMessages({
     transactions: "Transactions",
     finance: "Finance",
     paypal: "PayPal",
-    paypalAccount: "PayPal account",
+    // "PayPal account" and "AppLovin report" (super admin only) live in ./superadmin.ts: this bundle ships to browsers
     analytics: "Analytics",
     settings: "Settings",
     addStore: "Add store",
@@ -89,7 +89,6 @@ export const common = defineMessages({
     transactions: "Giao dịch",
     finance: "Tài chính",
     paypal: "PayPal",
-    paypalAccount: "Tài khoản PayPal",
     analytics: "Phân tích",
     settings: "Cài đặt",
     addStore: "Thêm cửa hàng",

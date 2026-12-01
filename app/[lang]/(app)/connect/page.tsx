@@ -2,9 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { Badge, Banner, Card, cx, Page, Skeleton, stretchedLink } from "@/components/ui/primitives";
+import { hasSuperadmin } from "@/lib/auth/require";
 import { fmt, isLocale, type Locale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
-import { connectMessages, storesMessages } from "@/lib/i18n/messages/stores";
+import { connectMessages, splitConnectLabels, storesMessages } from "@/lib/i18n/messages/stores";
 import { isDemoStore } from "@/lib/shopify/demo";
 import { loadAppContext } from "@/lib/store-context";
 import { canWriteStores, listStores, normalizeShopDomain, toPublicStore, type PublicStore } from "@/lib/stores/repository";
@@ -13,9 +14,11 @@ import { RemoveStoreButton } from "./remove-store-button";
 import { SetupGuide } from "./setup-guide";
 
 /**
- * Connect a store: setup guide, credential test (token + scopes + ShopifyQL + PayPal),
+ * Connect a store: setup guide, credential test (token + scopes + ShopifyQL + PayPal + AppLovin Report Key),
  * ready-to-paste Vercel env block, and — on a writable server — save / remove.
  * URL: ?domain=<shop> prefills the domain (used by "How to fix" links).
+ * The AppLovin Report Key (field, test, guide block, badge) is the super admin's only, like the AppLovin report itself
+ * (user's request 2026-12-01): everyone else gets no AppLovin text at all (splitConnectLabels).
  */
 
 export async function generateMetadata({ params }: PageProps<"/[lang]/connect">): Promise<Metadata> {
@@ -36,6 +39,8 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
   const sp = await searchParams;
   const { lang } = await loadAppContext(rawLang);
   const t = connectMessages[lang];
+  const superadmin = await hasSuperadmin();
+  const labels = splitConnectLabels(t);
   const domainParam = typeof sp.domain === "string" ? sp.domain.slice(0, 200) : "";
   const stores = (await listStores()).map(toPublicStore);
   const canWrite = canWriteStores();
@@ -61,6 +66,7 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
             lang={lang}
             open={stores.length === 0}
             className="xl:max-h-[calc(100dvh-88px)] xl:overflow-y-auto"
+            applovin={superadmin}
           />
         </div>
         <div className="max-w-3xl min-w-0 xl:group-has-[#setup-guide[open]]/connect:col-start-1 xl:group-has-[#setup-guide[open]]/connect:row-start-1 xl:group-has-[#setup-guide[open]]/connect:max-w-none">
@@ -72,12 +78,13 @@ async function ConnectView({ params, searchParams }: Pick<PageProps<"/[lang]/con
             initialLoginEmail={known?.loginEmail ?? ""}
             initialPaypalEmail={known?.paypalEmail ?? ""}
             canWrite={canWrite}
-            t={t}
+            t={labels.base}
+            al={superadmin ? labels.applovin : null}
           />
         </div>
       </div>
       {/* full width below the form + guide pair, so the guide column is never a long empty strip beside it */}
-      <ConfiguredStores lang={lang} stores={stores} canWrite={canWrite} />
+      <ConfiguredStores lang={lang} stores={stores} canWrite={canWrite} superadmin={superadmin} />
     </Page>
   );
 }
@@ -88,7 +95,7 @@ const formGridClass = "group/connect grid gap-4 xl:items-start xl:has-[#setup-gu
 /** Columns of a store row from xl: name + badges | domain, client ID | login, PayPal emails | actions. */
 const storeColumns = "xl:grid xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.4fr)_auto] xl:gap-x-4";
 
-function ConfiguredStores({ lang, stores, canWrite }: { lang: Locale; stores: PublicStore[]; canWrite: boolean }) {
+function ConfiguredStores({ lang, stores, canWrite, superadmin }: { lang: Locale; stores: PublicStore[]; canWrite: boolean; superadmin: boolean }) {
   const t = connectMessages[lang];
   const sourceTone = (s: PublicStore["source"]) => (s === "env" ? "neutral" : "info");
   const sourceLabel = (s: PublicStore["source"]) => (s === "env" ? t.sourceEnv : t.sourceFile);
@@ -120,6 +127,7 @@ function ConfiguredStores({ lang, stores, canWrite }: { lang: Locale; stores: Pu
                     {isDemoStore(s) ? <Badge tone="info">{common[lang].demo}</Badge> : null}
                     {shared ? null : <Badge tone={sourceTone(s.source)}>{sourceLabel(s.source)}</Badge>}
                     {s.hasPayPal ? <Badge tone="neutral">{s.paypalSandbox ? t.paypalSandboxBadge : t.paypalConfigured}</Badge> : null}
+                    {superadmin && s.hasAppLovin ? <Badge tone="neutral">{t.applovinConfigured}</Badge> : null}
                   </div>
                   {/* the domain (when the name is a label) and the client ID tail (which app's credentials the store
                       uses): one line from sm to xl; on phones and in the xl column each on its own line, so the

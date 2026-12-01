@@ -33,6 +33,10 @@ export const IconTransactions = (p: IconProps) => (
 export const IconAnalytics = (p: IconProps) => (
   <svg {...base(p)}><path d="M3 16.5h14M5.5 13V9M10 13V5M14.5 13v-6" /></svg>
 );
+/** A megaphone: the AppLovin (ads) report. */
+export const IconAds = (p: IconProps) => (
+  <svg {...base(p)}><path d="M3 8.5v3a1 1 0 0 0 1 1h2l6 3.5v-12L6 7.5H4a1 1 0 0 0-1 1Z" /><path d="M6.5 12.5 8 17h2l-1-4M15 7.5a3.5 3.5 0 0 1 0 5" /></svg>
+);
 export const IconPayPal = (p: IconProps) => (
   <svg {...base(p)}><path d="M6.5 16.5 8.4 4h5a3.2 3.2 0 0 1 3.1 3.9c-.4 2-2.1 3.4-4.2 3.4H9.7l-.8 5.2H6.5Z" /><path d="M4 14.5 5.7 3.5" opacity=".5" /></svg>
 );

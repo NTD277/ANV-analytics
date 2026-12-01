@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { IconAnalytics, IconHome, IconMenu, IconOrders, IconPayouts, IconPayPal, IconPlus, IconTransactions, IconX } from "@/components/ui/icons";
+import { IconAds, IconAnalytics, IconHome, IconMenu, IconOrders, IconPayouts, IconPayPal, IconPlus, IconTransactions, IconX } from "@/components/ui/icons";
 
 /**
  * The app's left navigation, on every page (user's request, 2026-11-26): the home page ("All stores") is its first
@@ -12,9 +12,21 @@ import { IconAnalytics, IconHome, IconMenu, IconOrders, IconPayouts, IconPayPal,
  * same navigation in a drawer opened from the top bar (MobileNav).
  *
  * `usePathname` needs a Suspense ancestor under cacheComponents: the layout renders these inside <Suspense>.
+ *
+ * "AppLovin report" sits right under Analytics, only for a store with an AppLovin Report Key (user's decision,
+ * 2026-11-30: SHOPIFY_STORE_<KEY>_REPORTING_KEY or the Connect page's field) — and only for the super admin (user's
+ * request 2026-12-01: `labels.applovin` and `hasAppLovin` are given to nobody else). Only that boolean reaches this
+ * component, never the key.
  */
 
-export type NavStore = { id: string; name: string; domain: string; hasPayPal: boolean };
+export type NavStore = {
+  id: string;
+  name: string;
+  domain: string;
+  hasPayPal: boolean;
+  /** Set (true) for the super admin only, on stores with an AppLovin Report Key; absent for everyone else. */
+  hasAppLovin?: boolean;
+};
 
 export type AppNavLabels = {
   /** The navigation landmark's name. */
@@ -24,6 +36,8 @@ export type AppNavLabels = {
   pickStore: string;
   orders: string;
   analytics: string;
+  /** "AppLovin report": given only to the super admin, like `paypalAccount` (shown for stores with `hasAppLovin`). */
+  applovin?: string;
   finance: string;
   payouts: string;
   transactions: string;
@@ -150,6 +164,8 @@ export function AppNav({
     ? [
         { href: `${base}/orders`, label: labels.orders, icon: <IconOrders />, also: [`${base}/products`] },
         { href: `${base}/analytics`, label: labels.analytics, icon: <IconAnalytics /> },
+        // super admin only (labels.applovin), on stores with a Report Key
+        ...(store.hasAppLovin && labels.applovin ? [{ href: `${base}/applovin`, label: labels.applovin, icon: <IconAds /> }] : []),
       ]
     : [];
   const finance: Item[] = store

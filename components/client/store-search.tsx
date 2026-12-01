@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { IconSearch, IconX } from "@/components/ui/icons";
 import { groupByAdmin, hasAdminEmails, type AdminGroup } from "@/lib/admin-groups";
+import type { APPLOVIN_KEEP_KEYS } from "@/lib/applovin/params";
 import { storeIdFromPath } from "./app-nav";
 import { useUrlState } from "./url-state";
 
@@ -21,8 +22,20 @@ export type SearchStore = { id: string; name: string; domain: string; loginEmail
 
 export type StoreSearchLabels = { placeholder: string; label: string; noResults: string; noEmail: string; current: string; clear: string };
 
-/** Sections a store switch keeps; anything deeper (an order, a payout, a product) falls back to its list. */
-const SECTIONS = ["orders", "analytics", "payouts/transactions", "payouts", "paypal/account", "paypal"];
+/**
+ * Sections a store switch keeps; anything deeper (an order, a payout, a product) falls back to its list. The AppLovin
+ * report is kept too: on a store without a Report Key it shows its setup card (the menu item is hidden there).
+ */
+const SECTIONS = ["orders", "analytics", "applovin", "payouts/transactions", "payouts", "paypal/account", "paypal"];
+
+/**
+ * The AppLovin report's carried-over keys: dates, Cohort / Real time, attribution, grouping, columns, sort and rows
+ * per page — never the filter values (campaign, creative set ids …), which name one AppLovin account's objects, nor the
+ * page. It is APPLOVIN_KEEP_KEYS (lib/applovin/params.ts) written out rather than imported: this top bar is on every
+ * page, and importing the value would bundle the report's params module (and its metric catalog and messages) into
+ * it. `satisfies` keeps the two lists identical: tsc fails as soon as one changes without the other.
+ */
+const APPLOVIN_KEEP = ["range", "from", "to", "mode", "attr", "group", "gran", "cols", "sort", "dir", "rows"] as const satisfies typeof APPLOVIN_KEEP_KEYS;
 
 /**
  * Query params a store switch carries over, per section: the date range, the view tab, status filters and sort —
@@ -35,6 +48,7 @@ const DATE_KEYS = ["range", "from", "to"];
 const KEEP: Record<string, readonly string[]> = {
   orders: [...DATE_KEYS, "view", "payment", "fulfillment", "status", "delivery", "return", "risk", "sort", "dir"],
   analytics: [...DATE_KEYS, "compare", "granularity"],
+  applovin: APPLOVIN_KEEP,
   payouts: [...DATE_KEYS, "status"],
   "payouts/transactions": [...DATE_KEYS, "type", "payout_status", "dir"],
   paypal: [...DATE_KEYS, "event"],

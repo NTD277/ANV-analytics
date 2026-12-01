@@ -22,6 +22,7 @@ export function Popover({
   align = "start",
   width = 240,
   label,
+  className,
 }: {
   trigger: (props: { open: boolean; toggle: () => void; id: string }) => ReactNode;
   children: (close: () => void) => ReactNode;
@@ -30,6 +31,8 @@ export function Popover({
   width?: number;
   /** Accessible name of the panel, usually the trigger's label. */
   label?: string;
+  /** Extra classes of the wrapper around the trigger (e.g. "min-w-0", so a truncating trigger can shrink in a row). */
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -63,7 +66,8 @@ export function Popover({
   // short list) can't clip it. It stays inside the viewport horizontally (phones) and opens upwards when its
   // content doesn't fit below and there is more room above. Placed before paint, and again on scroll / resize
   // and when the content changes size (the date picker's "Custom" adds a calendar). Once placed it keeps its side
-  // while the content still fits there, so a calendar growing by a week row doesn't make it jump.
+  // while the content still fits there, so a calendar growing by a week row doesn't make it jump. Upwards it stops
+  // under the sticky app bar (data-app-bar), which would otherwise cover its top rows.
   useLayoutEffect(() => {
     if (!open) return;
     let side: "up" | "down" | null = null;
@@ -78,7 +82,8 @@ export function Popover({
       const w = Math.min(width, vw - 2 * margin);
       const left = Math.max(margin, Math.min(align === "end" ? anchor.right - w : anchor.left, vw - w - margin));
       const below = vh - anchor.bottom - gap - margin;
-      const above = anchor.top - gap - margin;
+      const bar = document.querySelector("[data-app-bar]")?.getBoundingClientRect().bottom ?? 0;
+      const above = anchor.top - gap - Math.max(margin, bar + margin);
       el.style.width = `${w}px`; // first: the content's height depends on the width
       // the panel's whole content (scrollHeight ignores the max-height set below), at most 70% of the screen
       const need = Math.min(el.scrollHeight, vh * 0.7);
@@ -103,7 +108,7 @@ export function Popover({
   }, [open, width, align]);
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className={className ? `relative ${className}` : "relative"}>
       {trigger({ open, toggle: () => setOpen((o) => !o), id })}
       {open ? (
         <div
