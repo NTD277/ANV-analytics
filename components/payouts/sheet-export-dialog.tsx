@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { useSelection, useSelectionAction } from "@/components/client/selection";
 import { Banner, Button, cx, iconOnlyBelowSm, labelBelowSm } from "@/components/ui/primitives";
 import { fmt } from "@/lib/i18n/config";
 import {
@@ -27,6 +28,8 @@ import { hiddenInSheetsMenu, useSheetsMenuItem } from "./sheets-menu";
 
 export type SheetLabels = Record<
   | "sheetButton"
+  /** The selection bar's button on phones ("Sheets"). */
+  | "sheetButtonShort"
   | "sheetTitle"
   | "sheetDestination"
   | "sheetTab"
@@ -136,7 +139,8 @@ export function SheetExportDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const abort = useRef<AbortController | null>(null);
   const selectId = useId();
-  const scope = useExportScope(ctx.filtersActive, ctx.month);
+  const selection = useSelection();
+  const scope = useExportScope(ctx.filtersActive, ctx.month, selection != null);
   const page = useOpenSnapshot();
   const loadSeq = useRef(0);
   const openMonth = useRef<string | null>(null);
@@ -199,10 +203,25 @@ export function SheetExportDialog({
       openMonth.current = month;
       setStatus({ kind: "idle" });
       if (sheet.configured) void loadTabs(month);
+      // the selection is the one of this open (a running export keeps the rows it was started with)
+      scope.resetForOpen(selection?.snapshot() ?? null);
     }
-    scope.resetForOpen();
     dialog.current?.showModal();
   }
+
+  // the selection bar's "Export to Sheets" button: this dialog, on the ticked rows
+  useSelectionAction(
+    "sheet",
+    {
+      order: 1,
+      label: s.sheetButton,
+      shortLabel: s.sheetButtonShort,
+      icon: "sheet",
+      disabled: page.isPending,
+      matching: { count: ctx.currentCount, hasMore: ctx.hasMore },
+    },
+    openDialog,
+  );
 
   function closeDialog() {
     abort.current?.abort();
@@ -252,7 +271,7 @@ export function SheetExportDialog({
       const res = await fetch(sheetUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ params: exportParams(scope.scope, scope.range, page.get(), filterKeys).toString(), tab }),
+        body: JSON.stringify({ params: exportParams(scope.scope, scope.range, page.get(), filterKeys, scope.selected).toString(), tab }),
         signal: ac.signal,
         cache: "no-store",
       });

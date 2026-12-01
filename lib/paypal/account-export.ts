@@ -3,7 +3,7 @@ import type { OrderCell } from "@/lib/shopify/orders-export";
 import { decimal2, ExportError, formatExportDateTime, type ExportScope } from "@/lib/shopify/transactions-export";
 import { accountOwners, type PaypalAccountContext } from "./account";
 import { ordersSince } from "./attribution";
-import { csvChunks, exportError, MAX_EXPORT_ROWS, PAYPAL_PAGE_SIZE, type PaypalExportRequest } from "./export";
+import { csvChunks, exportError, MAX_EXPORT_ROWS, pageRowsOf, scopeSuffix, type PaypalExportRequest } from "./export";
 import { eventLabel, statusLabel } from "./labels";
 import { fetchPaypalTransactions, getPaypalTransactions, type PaypalActivity, type PaypalTxn } from "./reporting";
 
@@ -52,14 +52,11 @@ export async function readPaypalAccountExport(
 ): Promise<PaypalAccountRow[]> {
   const span = req.scope === "dates" && req.dates ? req.dates : req.range;
   let txns: PaypalTxn[];
-  if (req.scope === "current") {
-    // exactly the table on screen: same cached read, same filter, same page
+  if (req.scope === "current" || req.scope === "selected") {
+    // exactly the table on screen (or the rows ticked in it): same cached read, same filter, same page
     const res = await getPaypalTransactions(account.id, req.range.from, req.range.to, req.timeZone);
     if (!res.ok) throw new ExportError(`paypal_${res.error.code}`, res.error.message);
-    const filtered = req.events.length ? res.data.rows.filter((r) => req.events.includes(r.group)) : res.data.rows;
-    const pages = Math.max(1, Math.ceil(filtered.length / PAYPAL_PAGE_SIZE));
-    const page = Math.min(req.page, pages);
-    txns = filtered.slice((page - 1) * PAYPAL_PAGE_SIZE, page * PAYPAL_PAGE_SIZE);
+    txns = pageRowsOf(res.data.rows, req);
   } else {
     let res: PaypalActivity;
     try {
@@ -110,5 +107,5 @@ export function* paypalAccountCsvChunks(rows: PaypalAccountRow[], req: Pick<Payp
 /** Download file name, e.g. paypal_account_export_name@example.com_2026-10-17_2026-11-16.csv */
 export function paypalAccountExportFileName(account: string, span: { from: string; to: string }, scope: ExportScope): string {
   const safe = account.replace(/[^a-z0-9._@-]/gi, "").slice(0, 80) || "account";
-  return `paypal_account_export_${safe}_${span.from}_${span.to}${scope === "current" ? "_page" : ""}.csv`;
+  return `paypal_account_export_${safe}_${span.from}_${span.to}${scopeSuffix(scope)}.csv`;
 }

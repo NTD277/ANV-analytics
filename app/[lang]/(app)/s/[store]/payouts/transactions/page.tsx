@@ -5,7 +5,9 @@ import { Suspense, type ReactNode } from "react";
 import { ClearFilters, FilterPill } from "@/components/client/filters";
 import { MonthFilter } from "@/components/client/month-filter";
 import { RefreshButton } from "@/components/client/refresh-button";
+import { SelectionProvider } from "@/components/client/selection";
 import { PendingArea } from "@/components/client/url-state";
+import { selectionKey, selectionLabels } from "@/components/selection-labels";
 import { DateRangeControl } from "@/components/date-range-control";
 import { AllStoresSheetDialog } from "@/components/payouts/all-stores-sheet-dialog";
 import { ExportDialog } from "@/components/payouts/export-dialog";
@@ -139,70 +141,73 @@ async function TransactionsView({
   const data = listOrderTransactions(ctx.storeId, { search, reverse, ...cursors(sp) }, ctx.timeZone, today);
   const sort = { href: hrefWith(path, sp, { dir: reverse ? "asc" : null, after: null, before: null }), reverse };
 
+  // Shopify-style row checkboxes: the header's exports export the ticked transactions (2026-12-01)
   return (
-    <Page
-      title={title}
-      subtitle={
-        <Suspense fallback={<SubtitleLine />}>
-          <DataUpdatedAt data={data} lang={ctx.lang} timeZone={ctx.timeZone} />
-        </Suspense>
-      }
-      backHref={payoutsPath}
-      wide
-      actions={
-        <>
-          {refresh}
-          {/* phones: the two Sheets exports are one "Sheets" menu */}
-          <SheetsMenu label={c.sheetsMenu} menuLabel={c.sheetsMenuLabel}>
-            <Suspense
-              fallback={
-                <>
-                  <AllStoresButton label={t.allButton} disabled />
-                  <SheetButton label={t.sheetButton} disabled />
-                  <Button variant="primary" disabled>
-                    {t.exportButton}
-                  </Button>
-                </>
-              }
-            >
-              <ExportAction ctx={ctx} data={data} today={today} filtersActive={filtersActive} month={month} months={months} />
-            </Suspense>
-          </SheetsMenu>
-        </>
-      }
-    >
-      <Card padded={false}>
-        <TxnViewBar tabLabel={t.tabAll} viewsLabel={t.viewsLabel} toggleLabel={t.filterToggle} filtersActive={filtersActive}>
-          <FilterPill
-            label={t.filterType}
-            param="type"
-            options={TXN_GROUP_KEYS.map((g) => ({ value: g, label: t[`group_${g}`] }))}
-            selected={search.groups}
-            clearLabel={c.clear}
-          />
-          <FilterPill
-            label={t.filterPayoutStatus}
-            param="payout_status"
-            options={TXN_PAYOUT_STATUSES.filter((s) => s !== "IN_TRANSIT").map((s) => ({ value: s.toLowerCase(), label: t[`txnStatus_${s}`] }))}
-            selected={search.payoutStatuses.map((s) => s.toLowerCase())}
-            clearLabel={c.clear}
-          />
-          <MonthFilter
-            label={t.filterMonth}
-            options={months.map((m) => ({ value: m, label: formatMonthLabel(m, ctx.lang), ...monthBounds(m)! }))}
-            selected={month}
-            clearLabel={c.clear}
-          />
-          <DateRangeControl lang={ctx.lang} range={range} today={today} allowAll timeZone={ctx.timeZone} />
-          {filtersActive ? <ClearFilters params={["type", "payout_status", "range", "from", "to"]} label={t.clearFilters} /> : null}
-        </TxnViewBar>
-        <PendingArea>
-          <Suspense fallback={<SkeletonTable rows={12} cols={8} />}>
-            <TransactionsTable ctx={ctx} sp={sp} path={path} data={data} filtersActive={filtersActive} sort={sort} />
+    <SelectionProvider resetKey={selectionKey(sp)} labels={selectionLabels(ctx.lang, t)} locale={intlLocale[ctx.lang]}>
+      <Page
+        title={title}
+        subtitle={
+          <Suspense fallback={<SubtitleLine />}>
+            <DataUpdatedAt data={data} lang={ctx.lang} timeZone={ctx.timeZone} />
           </Suspense>
-        </PendingArea>
-      </Card>
-    </Page>
+        }
+        backHref={payoutsPath}
+        wide
+        actions={
+          <>
+            {refresh}
+            {/* phones: the two Sheets exports are one "Sheets" menu */}
+            <SheetsMenu label={c.sheetsMenu} menuLabel={c.sheetsMenuLabel}>
+              <Suspense
+                fallback={
+                  <>
+                    <AllStoresButton label={t.allButton} disabled />
+                    <SheetButton label={t.sheetButton} disabled />
+                    <Button variant="primary" disabled>
+                      {t.exportButton}
+                    </Button>
+                  </>
+                }
+              >
+                <ExportAction ctx={ctx} data={data} today={today} filtersActive={filtersActive} month={month} months={months} />
+              </Suspense>
+            </SheetsMenu>
+          </>
+        }
+      >
+        <Card padded={false}>
+          <TxnViewBar tabLabel={t.tabAll} viewsLabel={t.viewsLabel} toggleLabel={t.filterToggle} filtersActive={filtersActive}>
+            <FilterPill
+              label={t.filterType}
+              param="type"
+              options={TXN_GROUP_KEYS.map((g) => ({ value: g, label: t[`group_${g}`] }))}
+              selected={search.groups}
+              clearLabel={c.clear}
+            />
+            <FilterPill
+              label={t.filterPayoutStatus}
+              param="payout_status"
+              options={TXN_PAYOUT_STATUSES.filter((s) => s !== "IN_TRANSIT").map((s) => ({ value: s.toLowerCase(), label: t[`txnStatus_${s}`] }))}
+              selected={search.payoutStatuses.map((s) => s.toLowerCase())}
+              clearLabel={c.clear}
+            />
+            <MonthFilter
+              label={t.filterMonth}
+              options={months.map((m) => ({ value: m, label: formatMonthLabel(m, ctx.lang), ...monthBounds(m)! }))}
+              selected={month}
+              clearLabel={c.clear}
+            />
+            <DateRangeControl lang={ctx.lang} range={range} today={today} allowAll timeZone={ctx.timeZone} />
+            {filtersActive ? <ClearFilters params={["type", "payout_status", "range", "from", "to"]} label={t.clearFilters} /> : null}
+          </TxnViewBar>
+          <PendingArea>
+            <Suspense fallback={<SkeletonTable rows={12} cols={8} />}>
+              <TransactionsTable ctx={ctx} sp={sp} path={path} data={data} filtersActive={filtersActive} sort={sort} />
+            </Suspense>
+          </PendingArea>
+        </Card>
+      </Page>
+    </SelectionProvider>
   );
 }
 
@@ -336,6 +341,7 @@ async function TransactionsTable({
         sort={sort}
         idPrefix="tx"
         payoutBack={payoutBack("transactions", sp)}
+        selectable
       />
       {prevHref || nextHref ? (
         <CursorPagination

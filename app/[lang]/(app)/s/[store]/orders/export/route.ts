@@ -11,7 +11,7 @@ import { getStore } from "@/lib/stores/repository";
 /**
  * GET /[lang]/s/[store]/orders/export — orders as Shopify's "orders_export.csv" (79 columns, one row per line item).
  *
- * Query: scope=current|all|search|dates, format=excel|plain, the orders page's params (view, q, payment, fulfillment,
+ * Query: scope=current|all|search|dates|selected (+ ids=<the ticked rows' ids>), format=excel|plain, the orders page's params (view, q, payment, fulfillment,
  * status, delivery, return, channel, risk, tag, range/from/to, sort, dir, after|before), efrom/eto=YYYY-MM-DD
  * (dates scope, shop timezone, inclusive). Streams the header immediately, then one page of orders at a time.
  * Never cached. Without read_all_orders Shopify only returns the last 60 days.

@@ -17,6 +17,8 @@ export function paypalExportLabels(lang: Locale): ExportLabels {
     ...exportLabels(lang),
     exportTitle: p.exportTitle,
     scopeAll: p.scopeAll,
+    scopeSelected: p.scopeSelected,
+    scopeSelectedOne: p.scopeSelectedOne,
     scopeSearch: p.scopeSearch,
     scopeSearchMore: p.scopeSearchMore,
     scopeSearchNone: p.scopeSearchNone,

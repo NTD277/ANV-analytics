@@ -7,6 +7,7 @@ import {
   fetchAvailableOnDates,
   fetchPendingPayoutDates,
   fetchTxnPage,
+  fetchTxnsByIds,
   presentmentFor,
   TXN_GROUP_KEYS,
   TXN_PAYOUT_STATUSES,
@@ -47,9 +48,33 @@ export const EXPORT_COLUMNS = [
   "Currency",
 ] as const;
 
-export const EXPORT_SCOPES = ["current", "all", "search", "dates"] as const;
+/** "selected" = the rows ticked on the page (Shopify's "Selected: N items"), by id: `ids=…` (MAX_SELECTED_IDS at most). */
+export const EXPORT_SCOPES = ["current", "all", "search", "dates", "selected"] as const;
 export type ExportScope = (typeof EXPORT_SCOPES)[number];
 export type ExportFormat = "excel" | "plain";
+
+/** Rows a "selected" export may name: a page holds 50, so this only stops a hand-made request. */
+export const MAX_SELECTED_IDS = 100;
+
+/**
+ * The `ids` of a "selected" export (comma-separated, repeatable), each matching `pattern`, without repeats, in the
+ * order given (the page's). None, a malformed one or more than MAX_SELECTED_IDS → a 400 message.
+ */
+export function parseSelectedIds(sp: URLSearchParams, pattern: RegExp): { ok: true; ids: string[] } | { ok: false; message: string } {
+  const ids = [
+    ...new Set(
+      sp
+        .getAll("ids")
+        .flatMap((v) => v.split(","))
+        .map((v) => v.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!ids.length) return { ok: false, message: "No rows are selected (ids)." };
+  if (ids.length > MAX_SELECTED_IDS) return { ok: false, message: `At most ${MAX_SELECTED_IDS} selected rows can be exported at once.` };
+  if (!ids.every((id) => pattern.test(id))) return { ok: false, message: "ids must be the selected rows' ids." };
+  return { ok: true, ids };
+}
 
 export type ExportRequest = {
   scope: ExportScope;
@@ -68,6 +93,8 @@ export type ExportRequest = {
   today: string;
   /** Rows per page on the transactions page (the "current" scope exports exactly that page). */
   pageSize: number;
+  /** Numeric balance-transaction ids, in the page's order ("selected" scope). */
+  ids?: string[];
 };
 
 export type ExportIO = {
@@ -219,6 +246,9 @@ export async function fetchCheckoutIds(rest: RestGet, orderIds: string[], cache?
 /** The search + paging an export scope means. */
 export function exportPlan(req: ExportRequest): { search: TxnSearch; size: number; after: string | null; before: string | null; single: boolean } {
   switch (req.scope) {
+    case "selected":
+      // read by id (exportTransactionRows), never searched: no filter, one batch
+      return { search: EMPTY_SEARCH, size: req.ids?.length ?? 0, after: null, before: null, single: true };
     case "current":
       return { search: req.search, size: req.pageSize, after: req.after, before: req.before, single: true };
     case "search":
@@ -290,7 +320,12 @@ export async function* exportTransactionRows(io: ExportIO, req: ExportRequest): 
 
   type PageResult = Awaited<ReturnType<typeof fetchTxnPage>>;
   const fetchPage = (after: string | null, before: string | null): Promise<PageResult> =>
-    fetchTxnPage(io.gql, { search: plan.search, reverse: req.reverse, size: plan.size, after, before });
+    req.scope === "selected"
+      ? // the ticked rows by id, in the page's order (they may sit anywhere in the store's history)
+        fetchTxnsByIds(io.gql, req.ids ?? []).then((r): PageResult =>
+          r.ok ? { ok: true, data: { rows: r.data, pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: null, endCursor: null } } } : r,
+        )
+      : fetchTxnPage(io.gql, { search: plan.search, reverse: req.reverse, size: plan.size, after, before });
 
   let fetching: Promise<PageResult> | null = fetchPage(plan.after, plan.before);
   const queue: Promise<ExportedRow[]>[] = [];
@@ -330,7 +365,7 @@ export async function* exportTransactionsCsv(io: ExportIO, req: ExportRequest): 
 const CURSOR = /^[A-Za-z0-9+/=_-]{1,512}$/;
 
 /**
- * Export request from URL params: scope=current|all|search|dates, format=excel|plain, the page filters
+ * Export request from URL params: scope=current|all|search|dates|selected (+ ids=<the ticked rows' ids>), format=excel|plain, the page filters
  * (type, payout_status, range/from/to), dir=asc, after|before (current page), efrom/eto=YYYY-MM-DD
  * (dates scope, shop timezone, inclusive). `span` = the dates the export covers, for the file name.
  */
@@ -363,6 +398,13 @@ export function parseExportParams(
   const after = sp.get("after");
   const before = sp.get("before");
 
+  let ids: string[] | undefined;
+  if (scope === "selected") {
+    const picked = parseSelectedIds(sp, /^\d{1,20}$/);
+    if (!picked.ok) return picked;
+    ids = picked.ids;
+  }
+
   let dates: ExportRequest["dates"] = null;
   if (scope === "dates") {
     const a = sp.get("efrom");
@@ -384,8 +426,10 @@ export function parseExportParams(
     timeZone,
     today,
     pageSize: opts.pageSize,
+    ...(ids ? { ids } : {}),
   };
-  const span = dates ?? (scope !== "all" && range ? { from: range.from, to: range.to } : null);
+  // the ticked rows may be from any dates: the file is named "selected_<today>", not after the page's range
+  const span = dates ?? (scope !== "all" && scope !== "selected" && range ? { from: range.from, to: range.to } : null);
   return { ok: true, request, span };
 }
 

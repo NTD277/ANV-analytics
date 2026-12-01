@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CalendarRange, type CalendarRangeValue } from "@/components/client/calendar-range";
+import { useSelection, useSelectionAction, type SelectionSnapshot } from "@/components/client/selection";
 import { useUrlState } from "@/components/client/url-state";
 import { IconX } from "@/components/ui/icons";
 import { Banner, Button } from "@/components/ui/primitives";
@@ -12,6 +13,8 @@ import { fmt } from "@/lib/i18n/config";
  * Downloads the CSV from the export Route Handler with fetch() so it can show progress (rows received)
  * and errors, then saves it with a temporary object URL.
  * The scope picker and the modal shell are shared with "Export to Sheets" (sheet-export-dialog.tsx).
+ * On a page with row checkboxes (components/client/selection.tsx) the dialog also offers "Selected: N" — and opens on
+ * it while rows are ticked — and is a button of the selection bar.
  */
 
 export type ExportLabels = Record<
@@ -21,6 +24,8 @@ export type ExportLabels = Record<
   | "exportSection"
   | "scopeCurrent"
   | "scopeAll"
+  | "scopeSelected"
+  | "scopeSelectedOne"
   | "scopeSearch"
   | "scopeSearchMore"
   | "scopeSearchNone"
@@ -44,7 +49,8 @@ export type ExportLabels = Record<
   string
 >;
 
-export type ExportScope = "current" | "all" | "search" | "dates";
+/** "selected" = the rows ticked on the page (sent as `ids`). */
+export type ExportScope = "current" | "all" | "search" | "dates" | "selected";
 
 /**
  * An error the dialogs raise themselves, already worded for the user. Anything else (a dropped connection,
@@ -81,6 +87,8 @@ export function exportParams(
   range: CalendarRangeValue,
   pageSearch: string,
   filterKeys: readonly string[] = TXN_FILTER_KEYS,
+  /** The ticked rows ("selected" scope), in the page's order. */
+  ids: readonly string[] = [],
 ): URLSearchParams {
   const page = new URLSearchParams(pageSearch);
   const params = new URLSearchParams();
@@ -96,14 +104,20 @@ export function exportParams(
     params.set("efrom", range.from);
     params.set("eto", range.to ?? range.from);
   }
+  if (scope === "selected") params.set("ids", ids.join(","));
   return params;
 }
 
-/** Scope + date span state of one dialog. */
-export function useExportScope(filtersActive: boolean, month: string | null) {
+/**
+ * Scope + date span state of one dialog. `selectable`: the page has row checkboxes, so the dialog offers
+ * "Selected: N" (N = the rows ticked when it opened; unavailable with none).
+ */
+export function useExportScope(filtersActive: boolean, month: string | null, selectable = false) {
   const [scope, setScopeState] = useState<ExportScope>(month ? "search" : "current");
   const [range, setRange] = useState<CalendarRangeValue>({ from: null, to: null });
-  // "search" was chosen for the user because of a Month filter (not by them): undo it once the month is gone.
+  const [selected, setSelected] = useState<readonly string[]>([]);
+  // The scope was chosen for the user (a Month filter → "search"; ticked rows → "selected"; "Select all N" →
+  // "search" / "all"), not by them: undo it once that reason is gone.
   const auto = useRef(Boolean(month));
   return {
     scope,
@@ -114,15 +128,26 @@ export function useExportScope(filtersActive: boolean, month: string | null) {
     },
     range,
     setRange,
+    selectable,
+    /** The rows ticked when the dialog opened (the "selected" scope's `ids`). */
+    selected,
     /**
-     * Call when the dialog opens: with a Month filter it opens on "items matching your search" (= that month);
-     * without filters that option is unavailable.
+     * Call when the dialog opens, with the page's selection then: ticked rows → "Selected: N"; every row the filters
+     * match ("Select all N") → "items matching your search", or "All items" without filters; else, with a Month filter,
+     * "items matching your search" (= that month). Without filters that option is unavailable.
      */
-    resetForOpen: () => {
-      if (month) {
+    resetForOpen: (picked: SelectionSnapshot | null = null) => {
+      setSelected(picked?.ids ?? []);
+      if (picked?.allMatching) {
+        auto.current = true;
+        setScopeState(filtersActive ? "search" : "all");
+      } else if (picked?.ids.length) {
+        auto.current = true;
+        setScopeState("selected");
+      } else if (month) {
         auto.current = true;
         setScopeState("search");
-      } else if (scope === "search" && (auto.current || !filtersActive)) {
+      } else if (auto.current || scope === "selected" || (scope === "search" && !filtersActive)) {
         auto.current = false;
         setScopeState("current");
       }
@@ -147,7 +172,10 @@ export function useOpenSnapshot() {
   };
 }
 
-/** "Export" radio group: Current page / All items / N+ matching your search / Items by date (+ calendar). */
+/**
+ * "Export" radio group: Current page / All items / Selected: N (pages with row checkboxes) / N+ matching your search /
+ * Items by date (+ calendar) — Shopify's order.
+ */
 export function ScopeFieldset({
   state,
   ctx,
@@ -181,6 +209,19 @@ export function ScopeFieldset({
         <input type="radio" name={name} className={RADIO} checked={scope === "all"} onChange={() => setScope("all")} />
         {t.scopeAll}
       </label>
+      {state.selectable ? (
+        <label className={OPTION}>
+          <input
+            type="radio"
+            name={name}
+            className={RADIO}
+            checked={scope === "selected"}
+            disabled={!state.selected.length}
+            onChange={() => setScope("selected")}
+          />
+          {fmt(state.selected.length === 1 ? t.scopeSelectedOne : t.scopeSelected, { count: nf.format(state.selected.length) })}
+        </label>
+      ) : null}
       <label className={OPTION}>
         <input
           type="radio"
@@ -289,7 +330,8 @@ export function ExportDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const abort = useRef<AbortController | null>(null);
-  const scope = useExportScope(ctx.filtersActive, ctx.month);
+  const selection = useSelection();
+  const scope = useExportScope(ctx.filtersActive, ctx.month, selection != null);
   const page = useOpenSnapshot();
   const [format, setFormat] = useState<Format>("excel");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
@@ -299,9 +341,16 @@ export function ExportDialog({
   function openDialog() {
     page.take();
     setStatus({ kind: "idle" });
-    scope.resetForOpen();
+    scope.resetForOpen(selection?.snapshot() ?? null);
     dialog.current?.showModal();
   }
+
+  // the selection bar's "Export" button: this dialog, on the ticked rows
+  useSelectionAction(
+    "csv",
+    { order: 0, label: t.exportButton, icon: "csv", disabled: page.isPending, matching: { count: ctx.currentCount, hasMore: ctx.hasMore } },
+    openDialog,
+  );
 
   function closeDialog() {
     abort.current?.abort();
@@ -314,7 +363,7 @@ export function ExportDialog({
       setStatus({ kind: "error", message: t.exportBadRequest });
       return;
     }
-    const params = exportParams(scope.scope, scope.range, page.get(), filterKeys);
+    const params = exportParams(scope.scope, scope.range, page.get(), filterKeys, scope.selected);
     params.set("format", format);
 
     const ac = new AbortController();

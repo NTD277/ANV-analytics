@@ -1,16 +1,19 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
+import { SelectionProvider } from "@/components/client/selection";
 import { PendingArea } from "@/components/client/url-state";
 import { PaypalAccountsRefreshButton } from "@/components/paypal/refresh-accounts-button";
 import type { SP } from "@/components/payouts/params";
 import { SheetsMenu } from "@/components/payouts/sheets-menu";
 import { FiltersSkeleton, PageSkeleton } from "@/components/payouts/ui";
+import { selectionKey, selectionLabels } from "@/components/selection-labels";
 import { StatusRemedy, statusExplanation, StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { Banner, Card, Page, Skeleton, SkeletonTable } from "@/components/ui/primitives";
 import { hasSuperadmin } from "@/lib/auth/require";
 import { rangeParamsFrom, resolveRange, todayInZone } from "@/lib/date-range";
+import { intlLocale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { paypalMessages } from "@/lib/i18n/messages/paypal";
 import { loadPaypalAccount } from "@/lib/paypal/account";
@@ -96,8 +99,10 @@ async function AccountView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[
   const range = resolveRange(rangeParamsFrom(sp), account.timeZone, now, { range: "last_30_days", compare: "none" });
   // the accounts the cards list (env and stores config, no PayPal call): their skeletons get as many rows
   const accountCount = (await pageAccounts(ctx, account)).length;
+  // Shopify-style row checkboxes go with the exports they feed (2026-12-01)
+  const selectable = !isDemoStore(ctx.store) && ctx.status.ok;
 
-  return (
+  const content = (
     <Page
       title={t.accountTitle}
       subtitle={account.name}
@@ -139,9 +144,16 @@ async function AccountView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[
           the date range sits in its filter bar) */}
       <PendingArea className="flex flex-col gap-4">
         <Suspense fallback={tableSkeleton}>
-          <PaypalAccountActivity ctx={ctx} account={account} sp={sp} range={range} today={today} />
+          <PaypalAccountActivity ctx={ctx} account={account} sp={sp} range={range} today={today} selectable={selectable} />
         </Suspense>
       </PendingArea>
     </Page>
+  );
+  return selectable ? (
+    <SelectionProvider resetKey={selectionKey(sp)} labels={selectionLabels(ctx.lang, t)} locale={intlLocale[ctx.lang]}>
+      {content}
+    </SelectionProvider>
+  ) : (
+    content
   );
 }

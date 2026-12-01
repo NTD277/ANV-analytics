@@ -3,17 +3,19 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { RefreshButton } from "@/components/client/refresh-button";
+import { SelectionProvider } from "@/components/client/selection";
 import { PendingArea } from "@/components/client/url-state";
 import { one, type SP } from "@/components/payouts/params";
 import { SheetsMenu } from "@/components/payouts/sheets-menu";
 import { FiltersSkeleton, PageSkeleton } from "@/components/payouts/ui";
+import { selectionKey, selectionLabels } from "@/components/selection-labels";
 import { StatusRemedy, statusExplanation, StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { hrefWith } from "@/components/ui/nav";
 import { Badge, Banner, Card, Page, SkeletonTable } from "@/components/ui/primitives";
 import { hasSuperadmin } from "@/lib/auth/require";
 import { rangeParamsFrom, resolveRange, todayInZone } from "@/lib/date-range";
-import { fmt } from "@/lib/i18n/config";
+import { fmt, intlLocale } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { paypalMessages } from "@/lib/i18n/messages/paypal";
 import { isDemoStore } from "@/lib/shopify/demo";
@@ -93,8 +95,10 @@ async function PaypalView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
         {ctx.store.paypalSandbox ? <Badge tone="warning">{t.sandbox}</Badge> : null}
       </span>
     ) : null;
+  // Shopify-style row checkboxes go with the exports they feed (2026-12-01)
+  const selectable = ctx.store.hasPayPal && shopify && !isDemoStore(ctx.store);
 
-  return (
+  const content = (
     <Page
       title={t.title}
       subtitle={subtitle}
@@ -145,7 +149,7 @@ async function PaypalView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
               above the table); withdrawals belong to the account, so a shared account shows them on ./account only.
             */}
             <Suspense fallback={activitySkeleton}>
-              <PaypalActivity ctx={ctx} sp={sp} range={range} today={today} nowMs={now.getTime()} />
+              <PaypalActivity ctx={ctx} sp={sp} range={range} today={today} nowMs={now.getTime()} selectable={selectable} />
             </Suspense>
           </>
         ) : (
@@ -153,5 +157,12 @@ async function PaypalView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
         )}
       </PendingArea>
     </Page>
+  );
+  return selectable ? (
+    <SelectionProvider resetKey={selectionKey(sp)} labels={selectionLabels(ctx.lang, t)} locale={intlLocale[ctx.lang]}>
+      {content}
+    </SelectionProvider>
+  ) : (
+    content
   );
 }

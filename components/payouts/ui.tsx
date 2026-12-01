@@ -101,6 +101,8 @@ export function exportLabels(lang: Locale): ExportLabels {
     exportSection: t.exportSection,
     scopeCurrent: t.scopeCurrent,
     scopeAll: t.scopeAll,
+    scopeSelected: t.scopeSelected,
+    scopeSelectedOne: t.scopeSelectedOne,
     scopeSearch: t.scopeSearch,
     scopeSearchMore: t.scopeSearchMore,
     scopeSearchNone: t.scopeSearchNone,
@@ -144,6 +146,7 @@ export function sheetLabels(lang: Locale): SheetLabels {
   for (const [k, v] of Object.entries(t)) if (k.startsWith("sheetErr_")) errors[k.slice("sheetErr_".length)] = v;
   return {
     sheetButton: t.sheetButton,
+    sheetButtonShort: t.sheetButtonShort,
     sheetTitle: t.sheetTitle,
     sheetDestination: t.sheetDestination,
     sheetTab: t.sheetTab,

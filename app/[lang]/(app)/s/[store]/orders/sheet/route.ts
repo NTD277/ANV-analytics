@@ -85,7 +85,7 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store
   const { store, status, setup } = loaded;
 
   const body = (await req.json().catch(() => null)) as { params?: unknown; tab?: unknown } | null;
-  const params = new URLSearchParams(typeof body?.params === "string" ? body.params.slice(0, 4096) : "");
+  const params = new URLSearchParams(typeof body?.params === "string" ? body.params.slice(0, 16_384) : "");
   const timeZone = status.shop.ianaTimezone || "UTC";
   const parsed = parseOrdersExportParams(params, { timeZone, now: new Date(started) });
   if (!parsed.ok) return fail("bad_request", parsed.message, 400);

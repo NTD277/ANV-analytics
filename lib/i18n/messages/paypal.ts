@@ -232,6 +232,14 @@ export const paypalMessages = defineMessages({
 
     exportTitle: "Export PayPal activity",
     scopeAll: "All activity in the selected dates",
+    scopeSelected: "Selected: {count} transactions",
+    scopeSelectedOne: "Selected: 1 transaction",
+    /* row checkboxes */
+    selMatching: "Select all {count} transactions",
+    selMatchingNone: "Select every transaction in this list",
+    selAllSelected: "All {count} transactions selected",
+    selAllSelectedNone: "Every transaction in this list is selected",
+    selActions: "Actions for the selected transactions",
     scopeSearch: "{count} transactions matching the event filter",
     scopeSearchMore: "{count}+ transactions matching the event filter",
     scopeSearchNone: "Transactions matching the event filter",
@@ -513,6 +521,14 @@ export const paypalMessages = defineMessages({
 
     exportTitle: "Xuất giao dịch PayPal",
     scopeAll: "Toàn bộ giao dịch trong khoảng ngày đang chọn",
+    scopeSelected: "Đã chọn: {count} giao dịch",
+    scopeSelectedOne: "Đã chọn: 1 giao dịch",
+    /* row checkboxes */
+    selMatching: "Chọn tất cả {count} giao dịch",
+    selMatchingNone: "Chọn mọi giao dịch trong danh sách này",
+    selAllSelected: "Đã chọn tất cả {count} giao dịch",
+    selAllSelectedNone: "Đã chọn mọi giao dịch trong danh sách này",
+    selActions: "Thao tác với các giao dịch đã chọn",
     scopeSearch: "{count} giao dịch khớp bộ lọc sự kiện",
     scopeSearchMore: "{count}+ giao dịch khớp bộ lọc sự kiện",
     scopeSearchNone: "Giao dịch khớp bộ lọc sự kiện",

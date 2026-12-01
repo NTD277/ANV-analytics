@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { ClearFilters } from "@/components/client/filters";
+import { RowCheckbox, SelectAllControl, SelectAllTh, SelectionRows } from "@/components/client/selection";
+import { selectRowLabel, tickedRowClass } from "@/components/selection-labels";
 import { listQueryString, orderHref } from "@/components/orders/back-link";
 import { formatOrderDate } from "@/components/orders/format";
 import { OrdersPagination } from "@/components/orders/pagination";
@@ -62,6 +64,7 @@ export async function OrdersTable({
   searchParams,
   args,
   filtered,
+  selectable = false,
 }: {
   list: Promise<DataResult<OrdersPage>>;
   count: Promise<DataResult<OrderCount>>;
@@ -75,6 +78,8 @@ export async function OrdersTable({
   searchParams: SearchParams;
   args: ListOrdersArgs;
   filtered: boolean;
+  /** Shopify-style row checkboxes (inside a SelectionProvider: the page's exports act on the ticked orders). */
+  selectable?: boolean;
 }) {
   const t = ordersMessages[lang];
   const c = common[lang];
@@ -126,53 +131,75 @@ export async function OrdersTable({
   return (
     <>
       <div className="@container">
+        {selectable && page.orders.length ? <SelectionRows ids={page.orders.map((o) => o.id)} /> : null}
         {page.orders.length ? (
-          <ul aria-label={t.title} className={cx("divide-y divide-line", LIST)}>
-            {page.orders.map((o) => {
-              const canceled = o.cancelledAt != null;
-              // the table's Channel, Delivery method and Tags columns, as one line that wraps (nothing cut off)
-              const meta = [
-                channelLabel(t, o.channel, o.sourceName),
-                o.deliveryMethod,
-                o.tags.length ? fmt(t.listTags, { tags: o.tags.join(", ") }) : null,
-              ].filter(Boolean);
-              return (
-                <li key={o.id} className={cx("relative px-4 py-3 hover:bg-surface-hover", canceled && "text-subdued")}>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="inline-flex min-w-0 items-center gap-1.5">
-                      <OrderLink order={o} href={orderHref(base, o.id, listQs)} t={t} />
-                      {o.test ? <Badge tone="info">{t.test}</Badge> : null}
-                    </span>
-                    <span className={cx("shrink-0 tnum", canceled ? "line-through" : "font-medium text-ink")}>
-                      {formatMoney(o.total.amount, o.total.currencyCode, lang)}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-baseline justify-between gap-3 text-xs text-subdued">
-                    <Customer order={o} hidden={customerHidden} t={t} className="min-w-0" />
-                    <time dateTime={o.createdAt} className="shrink-0">
-                      {dateLabel(o)}
-                    </time>
-                  </div>
-                  {meta.length ? <p className="mt-0.5 text-xs break-words text-subdued">{meta.join(" · ")}</p> : null}
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                    <PaymentBadge status={o.financialStatus} t={t} />
-                    <DisputeFlag status={disputeOf(o)} t={t} />
-                    <FulfillmentBadge status={o.fulfillmentStatus} t={t} />
-                    <AgeChip days={waiting(o)} t={t} lang={lang} />
-                    <ReturnBadge status={o.returnStatus} t={t} />
-                    {o.deliveryStatus ? <Badge>{enumLabel(t, "del", o.deliveryStatus)}</Badge> : null}
-                    <span className="ml-1 text-xs text-subdued tnum">{itemsLabel(o.itemCount)}</span>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <div className={LIST}>
+            {/* the stacked list's header row: the select-all checkbox (the selection bar covers this row) */}
+            {selectable ? (
+              <div className="relative flex h-9 items-center gap-3 border-b border-line bg-surface-muted px-4 text-xs font-medium whitespace-nowrap text-subdued">
+                <SelectAllControl />
+                <span>{t.colOrder}</span>
+                <span className="ml-auto">{t.colTotal}</span>
+              </div>
+            ) : null}
+            <ul aria-label={t.title} className="divide-y divide-line">
+              {page.orders.map((o) => {
+                const canceled = o.cancelledAt != null;
+                // the table's Channel, Delivery method and Tags columns, as one line that wraps (nothing cut off)
+                const meta = [
+                  channelLabel(t, o.channel, o.sourceName),
+                  o.deliveryMethod,
+                  o.tags.length ? fmt(t.listTags, { tags: o.tags.join(", ") }) : null,
+                ].filter(Boolean);
+                return (
+                  <li
+                    key={o.id}
+                    className={cx(
+                      "relative px-4 py-3 hover:bg-surface-hover",
+                      selectable && cx("flex gap-3", tickedRowClass),
+                      canceled && "text-subdued",
+                    )}
+                  >
+                    {selectable ? <RowCheckbox id={o.id} label={selectRowLabel(lang, o.name)} variant="inline" /> : null}
+                    <div className={selectable ? "min-w-0 flex-1" : undefined}>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                          <OrderLink order={o} href={orderHref(base, o.id, listQs)} t={t} />
+                          {o.test ? <Badge tone="info">{t.test}</Badge> : null}
+                        </span>
+                        <span className={cx("shrink-0 tnum", canceled ? "line-through" : "font-medium text-ink")}>
+                          {formatMoney(o.total.amount, o.total.currencyCode, lang)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-baseline justify-between gap-3 text-xs text-subdued">
+                        <Customer order={o} hidden={customerHidden} t={t} className="min-w-0" />
+                        <time dateTime={o.createdAt} className="shrink-0">
+                          {dateLabel(o)}
+                        </time>
+                      </div>
+                      {meta.length ? <p className="mt-0.5 text-xs break-words text-subdued">{meta.join(" · ")}</p> : null}
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        <PaymentBadge status={o.financialStatus} t={t} />
+                        <DisputeFlag status={disputeOf(o)} t={t} />
+                        <FulfillmentBadge status={o.fulfillmentStatus} t={t} />
+                        <AgeChip days={waiting(o)} t={t} lang={lang} />
+                        <ReturnBadge status={o.returnStatus} t={t} />
+                        {o.deliveryStatus ? <Badge>{enumLabel(t, "del", o.deliveryStatus)}</Badge> : null}
+                        <span className="ml-1 text-xs text-subdued tnum">{itemsLabel(o.itemCount)}</span>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         ) : null}
         <div className={TABLE}>
           <Table>
             <caption className="sr-only">{t.title}</caption>
             <thead>
               <tr>
+                {selectable ? <SelectAllTh /> : null}
                 <Th>{t.colOrder}</Th>
                 <Th>{t.colDate}</Th>
                 <Th>{t.colCustomer}</Th>
@@ -194,7 +221,8 @@ export async function OrdersTable({
                 const canceled = o.cancelledAt != null;
                 const channel = channelLabel(t, o.channel, o.sourceName);
                 return (
-                  <tr key={o.id} className={cx(rowClass, canceled && "text-subdued")}>
+                  <tr key={o.id} className={cx(rowClass, selectable && tickedRowClass, canceled && "text-subdued")}>
+                    {selectable ? <RowCheckbox id={o.id} label={selectRowLabel(lang, o.name)} variant="cell" /> : null}
                     <Td>
                       <span className="inline-flex items-center gap-1.5">
                         <OrderLink order={o} href={orderHref(base, o.id, listQs)} t={t} />

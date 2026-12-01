@@ -3,7 +3,7 @@ import { addDays, isValidYmd, resolveRange, todayInZone, zonedDayStartISO } from
 import type { GraphqlError } from "./client";
 import { buildOrdersSearchQuery, parseOrderFilters, SORT_FIELDS, type SortDir, type SortField } from "./orders";
 import type { Gql } from "./transactions";
-import { decimal2, ExportError, formatExportDateTime, type ExportFormat, type ExportScope } from "./transactions-export";
+import { decimal2, ExportError, formatExportDateTime, parseSelectedIds, type ExportFormat, type ExportScope } from "./transactions-export";
 
 /**
  * CSV export of orders in the columns of Shopify admin's Orders → Export ("orders_export.csv"): 79 columns,
@@ -132,6 +132,8 @@ export type OrdersExportRequest = {
   dates: { from: string; to: string } | null;
   /** "dates" scope only: just orders updated since this ISO instant (the cron's incremental refresh). */
   updatedSince?: string | null;
+  /** "selected" scope: the ticked orders' numeric ids (legacyResourceId). */
+  ids?: string[];
   timeZone: string;
   today: string;
 };
@@ -501,6 +503,21 @@ type Plan = { query: string; sortKey: string; reverse: boolean; size: number; af
 export function ordersExportPlan(req: OrdersExportRequest): Plan {
   const bulk = { sortKey: "CREATED_AT", reverse: false, size: EXPORT_PAGE_SIZE, after: null, before: null, single: false };
   switch (req.scope) {
+    case "selected": {
+      // exactly the ticked orders ("id:1 OR id:2 …" — checked on a real store: exact, ≤ 100 ids, cost ≈ 7), whatever
+      // the page's filters say now, in the page's sort (so the file lists them as the page did)
+      const ids = req.ids ?? [];
+      if (!ids.length) throw new ExportError("bad_request", "No orders are selected.");
+      return {
+        query: ids.map((id) => `id:${id}`).join(" OR "),
+        sortKey: SORT_FIELDS[req.sort],
+        reverse: req.dir === "desc",
+        size: EXPORT_PAGE_SIZE,
+        after: null,
+        before: null,
+        single: false,
+      };
+    }
     case "current":
       return {
         query: req.query,
@@ -613,7 +630,7 @@ export async function* exportOrdersCsv(io: OrdersIO, req: OrdersExportRequest): 
 
 /* ------------------------------------------------------------------ request parsing (route handlers) */
 
-const SCOPES: readonly ExportScope[] = ["current", "all", "search", "dates"];
+const SCOPES: readonly ExportScope[] = ["current", "all", "search", "dates", "selected"];
 
 /** URLSearchParams → the record parseOrderFilters reads (repeatable keys stay arrays). */
 function toRecord(sp: URLSearchParams): Record<string, string | string[]> {
@@ -626,9 +643,10 @@ function toRecord(sp: URLSearchParams): Record<string, string | string[]> {
 }
 
 /**
- * Export request from URL params: scope=current|all|search|dates, format=excel|plain, the orders page's own
+ * Export request from URL params: scope=current|all|search|dates|selected, format=excel|plain, the orders page's own
  * params (view, q, payment, fulfillment, status, delivery, return, channel, risk, tag, range/from/to, sort, dir,
- * after|before), efrom/eto=YYYY-MM-DD (dates scope, shop timezone, inclusive). `span` = dates for the file name.
+ * after|before), efrom/eto=YYYY-MM-DD (dates scope, shop timezone, inclusive), ids=<numeric order ids, comma-separated>
+ * (selected scope: the ticked orders). `span` = dates for the file name.
  */
 export function parseOrdersExportParams(
   sp: URLSearchParams,
@@ -650,6 +668,12 @@ export function parseOrdersExportParams(
     const hi = a <= b ? b : a;
     dates = { from: lo > today ? today : lo, to: hi > today ? today : hi };
   }
+  let ids: string[] | undefined;
+  if (scope === "selected") {
+    const picked = parseSelectedIds(sp, /^\d{1,20}$/);
+    if (!picked.ok) return picked;
+    ids = picked.ids;
+  }
 
   const request: OrdersExportRequest = {
     scope,
@@ -660,10 +684,12 @@ export function parseOrdersExportParams(
     after: filters.after,
     before: filters.before,
     dates,
+    ...(ids ? { ids } : {}),
     timeZone,
     today,
   };
-  const span = dates ?? (scope !== "all" && range ? { from: range.from, to: range.to } : null);
+  // the ticked orders may be from any dates: the file is named "selected_<today>", not after the page's range
+  const span = dates ?? (scope !== "all" && scope !== "selected" && range ? { from: range.from, to: range.to } : null);
   return { ok: true, request, span };
 }
 

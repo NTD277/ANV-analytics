@@ -89,12 +89,22 @@ Cài đặt (một lần):
 
 Trên Vercel dán nguyên nội dung file JSON (nhiều dòng cũng được). Trong `.env.local`, cách chắc chắn nhất là dùng base64 trên một dòng: `node -e "console.log(Buffer.from(require('fs').readFileSync('key.json')).toString('base64'))"` → `GOOGLE_SERVICE_ACCOUNT_JSON=<chuỗi base64>`.
 
+## Tích chọn dòng (như Shopify)
+
+Danh sách **Đơn hàng**, **Giao dịch** (Order transactions), **PayPal** và **Tài khoản PayPal** (super admin) có ô tích ở mỗi dòng, giống Shopify admin:
+
+- Ô tích trên tiêu đề bảng = chọn cả trang hiện tại (hiện dấu "–" khi mới chọn một phần; bấm lúc đang có dòng được chọn thì bỏ chọn hết, như Shopify). **Shift + bấm** chọn / bỏ cả đoạn từ dòng bấm trước tới dòng này.
+- Khi có dòng được chọn, thanh **"Đã chọn N ⌄"** phủ lên hàng tiêu đề: menu Chọn tất cả trên trang này / **Chọn tất cả N đơn hàng** (mọi dòng khớp bộ lọc, ở mọi trang) / Bỏ chọn tất cả, cùng hai nút **Xuất file** và **Xuất ra Sheets** (trên điện thoại ghi "Sheets").
+- Hai hộp thoại xuất (mở từ thanh này hoặc từ nút trên đầu trang) có thêm lựa chọn **"Đã chọn: N đơn / giao dịch"** và tự chọn nó khi đang có dòng được tích: file CSV / tab Sheets chỉ có đúng các dòng đó (Sheets: chỉ thêm / cập nhật các dòng đó, các dòng khác trong tab giữ nguyên). Sau "Chọn tất cả N …" hộp thoại tự chọn "N … khớp với bộ lọc" (hoặc "Tất cả" khi không có bộ lọc).
+- Như Shopify, dòng được chọn chỉ thuộc trang đang xem: sang trang khác, đổi bộ lọc, sắp xếp hay khoảng ngày thì bỏ chọn hết. Làm mới (Refresh) giữ nguyên lựa chọn.
+- Đơn được lấy đúng theo ID (kể cả khi đơn không còn khớp bộ lọc lúc xuất), theo thứ tự đang sắp xếp trên trang; giao dịch Shopify Payments lấy theo ID; giao dịch PayPal lấy trong khoảng ngày đang xem. Tối đa 100 dòng mỗi lần chọn (một trang có 50). Trang chủ, Khoản thanh toán, Phân tích, Báo cáo AppLovin không có nút xuất theo dòng nên không có ô tích.
+
 ## Xuất đơn hàng (Orders)
 
 Trang **Đơn hàng** có các nút giống trang Order transactions:
 
 - **Bộ lọc Tháng** (cạnh bộ lọc ngày): chọn 1 tháng → danh sách và cả 3 nút xuất đều theo tháng đó.
-- **Xuất file**: CSV **đúng định dạng "Export orders" của Shopify** (79 cột, mỗi sản phẩm 1 dòng; **mọi dòng của đơn đều lặp lại đủ thông tin đơn** — Paid at, trạng thái, Subtotal … Total, Discount Amount, địa chỉ, thanh toán, Id… — thay vì chỉ ở dòng đầu như file Shopify). Phạm vi: trang hiện tại / tất cả đơn / các đơn khớp bộ lọc (kể cả tab Chưa giao, Chưa thanh toán…) / theo khoảng ngày (ngày tạo đơn, múi giờ store). Định dạng "CSV thuần" giống file Shopify (trừ phần điền đầy) (không BOM, xuống dòng LF); "CSV cho Excel" thêm BOM + CRLF.
+- **Xuất file**: CSV **đúng định dạng "Export orders" của Shopify** (79 cột, mỗi sản phẩm 1 dòng; **mọi dòng của đơn đều lặp lại đủ thông tin đơn** — Paid at, trạng thái, Subtotal … Total, Discount Amount, địa chỉ, thanh toán, Id… — thay vì chỉ ở dòng đầu như file Shopify). Phạm vi: trang hiện tại / tất cả đơn / các đơn đã tích chọn ([Tích chọn dòng](#tích-chọn-dòng-như-shopify)) / các đơn khớp bộ lọc (kể cả tab Chưa giao, Chưa thanh toán…) / theo khoảng ngày (ngày tạo đơn, múi giờ store). Định dạng "CSV thuần" giống file Shopify (trừ phần điền đầy) (không BOM, xuống dòng LF); "CSV cho Excel" thêm BOM + CRLF.
   - Đã so từng ô với file export thật của Shopify cho cùng các đơn: trùng hết, trừ **Paid at** (của app sớm hơn 1–2 giây: app lấy giờ capture/sale, Shopify lấy giờ cập nhật đơn), **Lineitem compare at price** của đơn thuộc market khác (app lấy giá so sánh gốc của variant) và vài cột POS (Employee, Location, Device ID, Receipt Number — để trống).
 - **Xuất ra Sheets**: ghi đơn vào một tab của file Sheet đơn hàng (`GOOGLE_ORDERS_SHEET_ID`), cùng bố cục với file CSV + cột cuối `Lineitem ID` để xuất lại không bị trùng: dòng đã có được cập nhật (thanh toán, giao hàng, hoàn tiền…), đơn mới thêm xuống dưới, cột bạn tự thêm giữ nguyên (cách khớp cột như [Export to Google Sheets](#export-to-google-sheets)). Số tiền / số lượng là số (cộng được bằng `SUM`; vì mọi dòng đều có Total / Subtotal của đơn, muốn cộng tổng đơn thì lọc trùng theo Name hoặc Id trước, nếu không đơn nhiều sản phẩm bị cộng nhiều lần).
 - **Xuất tất cả cửa hàng**: chọn tháng + chọn store (nhóm theo email đăng nhập) → mỗi store ghi vào tab `<tên store> MM/YY` trong file Sheet đơn hàng, chưa có thì tự tạo.
@@ -111,7 +121,7 @@ Lưu ý:
 
 Trang **PayPal** (store có `PAYPAL_CLIENT_ID` / `_SECRET`) có 3 nút giống trang Order transactions. Cột giống bảng trên web: `Date, Event, Event code, Status, Name, Invoice ID, Shopify order, Currency, Gross, Fee, Net, Transaction ID` (nhãn Event / Status luôn tiếng Anh như file của Shopify; ngày giờ theo múi giờ store; `Shopify order` = đơn có payment ID trùng Invoice ID của PayPal).
 
-- **Xuất file**: CSV. Phạm vi: trang hiện tại / toàn bộ giao dịch trong khoảng ngày đang chọn / các giao dịch khớp bộ lọc Sự kiện / theo khoảng ngày. Đọc thẳng từ PayPal (không dùng cache 15 phút của trang, trừ "trang hiện tại").
+- **Xuất file**: CSV. Phạm vi: trang hiện tại / toàn bộ giao dịch trong khoảng ngày đang chọn / các giao dịch đã tích chọn / các giao dịch khớp bộ lọc Sự kiện / theo khoảng ngày. Đọc thẳng từ PayPal (không dùng cache 15 phút của trang, trừ "trang hiện tại" và "đã chọn").
 - **Xuất ra Sheets**: ghi vào file Sheet PayPal riêng (`GOOGLE_PAYPAL_SHEET_ID`), tab mặc định `<tên store> PayPal`; cột cuối `Transaction ID` là khoá nên xuất lại không trùng: giao dịch đã có được cập nhật (vd. Đang chờ → Hoàn tất), giao dịch mới thêm xuống dưới. Gross / Fee / Net là số.
 - **Xuất tất cả cửa hàng**: chọn tháng + store → tab `<tên store> PayPal MM/YY`. Store chưa có API PayPal hiện "Cửa hàng này chưa có thông tin API PayPal".
 - **Tự động mỗi ngày 00:00 UTC**: `/api/cron/paypal-sheets` (cùng `CRON_SECRET`), cập nhật cả tháng hiện tại (10 ngày đầu tháng chạy thêm tháng trước). Tắt cho 1 store: `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_MONTHLY=0`; file riêng cho 1 store: `SHOPIFY_STORE_<KEY>_PAYPAL_SHEET_ID`. Chạy tay: `curl -H "Authorization: Bearer $CRON_SECRET" "https://<domain>/api/cron/paypal-sheets?store=<store-id>&month=2026-10"`.

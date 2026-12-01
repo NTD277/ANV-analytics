@@ -15,7 +15,7 @@ import { getStore, isPaypalShared } from "@/lib/stores/repository";
 /**
  * GET /[lang]/s/[store]/paypal/export — the PayPal account activity as CSV (the PayPal page's table columns).
  *
- * Query: scope=current|all|search|dates, format=excel|plain, the PayPal page's params (range/from/to, event, page),
+ * Query: scope=current|all|search|dates|selected (+ ids=<the ticked rows' ids>), format=excel|plain, the PayPal page's params (range/from/to, event, page),
  * efrom/eto=YYYY-MM-DD (dates scope, shop timezone, inclusive). PayPal is read completely before the response
  * starts, so a PayPal error is a real HTTP error rather than a cut-off file. Never cached.
  */

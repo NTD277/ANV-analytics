@@ -8,6 +8,7 @@ import {
   EXPORT_SCOPES,
   ExportError,
   formatExportDateTime,
+  parseSelectedIds,
   type ExportFormat,
   type ExportScope,
 } from "@/lib/shopify/transactions-export";
@@ -36,8 +37,12 @@ import { fetchPaypalTransactions, type PaypalActivity, type PaypalTxn } from "./
  *   all     = every event in the selected dates
  *   search  = the selected dates, only the filtered events
  *   dates   = picked dates (efrom/eto), every event
+ *   selected = the rows ticked on the page (ids=<transaction ids>): picked out of the page's dates, from its cache
  * Everything else reads PayPal fresh (not the page's 15-minute cache).
  */
+
+/** A PayPal transaction id as an export's `ids` may name it ("5TY05013RG002845M"). */
+const PAYPAL_TXN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const PAYPAL_EXPORT_COLUMNS = [
   "Date",
@@ -74,9 +79,26 @@ export type PaypalExportRequest = {
   dates: { from: string; to: string } | null;
   /** A shared PayPal account: only this store's transactions ("store") or the whole account. */
   view: PaypalView;
+  /** "selected" scope: the ticked rows' transaction ids (looked up in `range`). */
+  ids?: string[];
   timeZone: string;
   today: string;
 };
+
+/**
+ * The page's rows of a "current" or "selected" export, out of its (cached) read of the date range: the table page
+ * on screen (event filter + ?page), or the ticked transactions wherever they are in the range (in its order).
+ */
+export function pageRowsOf(rows: PaypalTxn[], req: Pick<PaypalExportRequest, "scope" | "events" | "page" | "ids">): PaypalTxn[] {
+  if (req.scope === "selected") {
+    const ids = new Set(req.ids ?? []);
+    return rows.filter((r) => ids.has(r.id));
+  }
+  const filtered = req.events.length ? rows.filter((r) => req.events.includes(r.group)) : rows;
+  const pages = Math.max(1, Math.ceil(filtered.length / PAYPAL_PAGE_SIZE));
+  const page = Math.min(req.page, pages);
+  return filtered.slice((page - 1) * PAYPAL_PAGE_SIZE, page * PAYPAL_PAGE_SIZE);
+}
 
 export type PaypalExportRow = {
   txn: PaypalTxn;
@@ -86,7 +108,8 @@ export type PaypalExportRow = {
 
 /**
  * Export request from URL params: scope, format=excel|plain, the PayPal page's params (range/from/to, event, page),
- * efrom/eto=YYYY-MM-DD (dates scope, shop timezone, inclusive). `span` = the dates the export covers.
+ * efrom/eto=YYYY-MM-DD (dates scope, shop timezone, inclusive), ids=<transaction ids, comma-separated> (selected
+ * scope). `span` = the dates the export covers.
  */
 export function parsePaypalExportParams(
   sp: URLSearchParams,
@@ -117,6 +140,12 @@ export function parsePaypalExportParams(
     const hi = a <= b ? b : a;
     dates = { from: lo > today ? today : lo, to: hi > today ? today : hi };
   }
+  let ids: string[] | undefined;
+  if (scope === "selected") {
+    const picked = parseSelectedIds(sp, PAYPAL_TXN_ID);
+    if (!picked.ok) return picked;
+    ids = picked.ids;
+  }
   const range = { from: resolved.from, to: resolved.to };
   const request: PaypalExportRequest = {
     scope,
@@ -126,6 +155,7 @@ export function parsePaypalExportParams(
     page,
     dates,
     view: parsePaypalView(sp.get("view")),
+    ...(ids ? { ids } : {}),
     timeZone,
     today,
   };
@@ -156,15 +186,13 @@ export async function readPaypalExport(
   let txns: PaypalTxn[];
   /** This store's orders by payment ID, when the account is shared and only the store's own rows are exported. */
   let own: Record<string, OrderRef> | null = null;
-  if (req.scope === "current") {
-    // exactly the table on screen: same cached reads, same filter, same page
+  if (req.scope === "current" || req.scope === "selected") {
+    // exactly the table on screen (or the rows ticked in it): same cached reads, same filter, same page. A shared
+    // account's store view only holds the store's own rows, so no other store's transaction can be picked by id.
     const res = await getStorePaypalActivity(store, req.range.from, req.range.to, req.timeZone, req.view);
     if (!res.ok) throw new ExportError(`paypal_${res.error.code}`, res.error.message);
     own = res.data.orders;
-    const filtered = req.events.length ? res.data.rows.filter((r) => req.events.includes(r.group)) : res.data.rows;
-    const pages = Math.max(1, Math.ceil(filtered.length / PAYPAL_PAGE_SIZE));
-    const page = Math.min(req.page, pages);
-    txns = filtered.slice((page - 1) * PAYPAL_PAGE_SIZE, page * PAYPAL_PAGE_SIZE);
+    txns = pageRowsOf(res.data.rows, req);
   } else {
     const span = req.dates ?? req.range;
     let res: PaypalActivity;
@@ -249,5 +277,10 @@ export function* csvChunks<R>(columns: readonly string[], rows: R[], cells: (r: 
 export function paypalExportFileName(store: string, span: { from: string; to: string }, scope: ExportScope, view: PaypalView = "store"): string {
   const safe = store.replace(/[^a-z0-9-]/gi, "").slice(0, 60) || "store";
   // "_account": the whole shared PayPal account, not only this store's transactions
-  return `paypal_activity_export_${safe}${view === "account" ? "_account" : ""}_${span.from}_${span.to}${scope === "current" ? "_page" : ""}.csv`;
+  return `paypal_activity_export_${safe}${view === "account" ? "_account" : ""}_${span.from}_${span.to}${scopeSuffix(scope)}.csv`;
+}
+
+/** File name ending of an export of part of the page's dates: "_page" (the table page) or "_selected" (ticked rows). */
+export function scopeSuffix(scope: ExportScope): string {
+  return scope === "current" ? "_page" : scope === "selected" ? "_selected" : "";
 }

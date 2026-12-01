@@ -1,10 +1,12 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ClearFilters, FilterPill } from "@/components/client/filters";
+import { RowCheckbox, SelectAllTh, SelectionRows } from "@/components/client/selection";
 import { UpdatedAt } from "@/components/client/updated-at";
 import { DateRangeControl } from "@/components/date-range-control";
 import { pageNumber, pickMany, type SP } from "@/components/payouts/params";
 import { Money, PaypalErrorBanner } from "@/components/payouts/ui";
+import { selectRowLabel, tickedRowClass } from "@/components/selection-labels";
 import { IconGlobe } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { CursorPagination, hrefWith } from "@/components/ui/nav";
@@ -18,6 +20,7 @@ import { accountOwners, type AccountOwner, type PaypalAccountContext } from "@/l
 import { ordersSince } from "@/lib/paypal/attribution";
 import { EVENT_GROUPS } from "@/lib/paypal/events";
 import { PAYPAL_PAGE_SIZE } from "@/lib/paypal/export";
+import { eventLabel } from "@/lib/paypal/labels";
 import { getPaypalTransactions, MAX_PAYPAL_ROWS, type PaypalTxn } from "@/lib/paypal/reporting";
 import type { StoreContext } from "@/lib/store-context";
 import { NetParts, TxnLabel, TxnStatusBadge, TxnWhen } from "../account-section";
@@ -74,12 +77,15 @@ export async function PaypalAccountActivity({
   sp,
   range,
   today,
+  selectable = false,
 }: {
   ctx: StoreContext;
   account: PaypalAccountContext;
   sp: SP;
   range: ResolvedRange;
   today: string;
+  /** Shopify-style row checkboxes (inside a SelectionProvider: the page's exports act on the ticked rows). */
+  selectable?: boolean;
 }) {
   const t = paypalMessages[ctx.lang];
   const c = common[ctx.lang];
@@ -142,7 +148,7 @@ export async function PaypalAccountActivity({
         </div>
       ) : null}
       {pageRows.length ? (
-        <AccountTable rows={pageRows} ctx={ctx} timeZone={account.timeZone} owners={owners} />
+        <AccountTable rows={pageRows} ctx={ctx} timeZone={account.timeZone} owners={owners} selectable={selectable} />
       ) : events.length ? (
         <EmptyState title={c.noResults} hint={c.noResultsFiltersHint} />
       ) : (
@@ -182,21 +188,26 @@ function AccountTable({
   ctx,
   timeZone,
   owners,
+  selectable,
 }: {
   rows: PaypalTxn[];
   ctx: StoreContext;
   timeZone: string;
   owners: Map<string, AccountOwner>;
+  selectable: boolean;
 }) {
   const t = paypalMessages[ctx.lang];
+  // the Date cell (first:pl-4) is hidden on narrow tables: the event is the first column then — unless the checkbox is
+  const eventPad = selectable ? undefined : "@max-[58rem]:pl-4";
   return (
     <div className="@container">
+      {selectable ? <SelectionRows ids={rows.map((r) => r.id)} /> : null}
       <Table>
         <thead>
           <tr>
+            {selectable ? <SelectAllTh /> : null}
             <Th className={COL.wide}>{t.date}</Th>
-            {/* the Date cell (first:pl-4) is hidden on narrow tables: the event is the first column then */}
-            <Th className="@max-[58rem]:pl-4">{t.event}</Th>
+            <Th className={eventPad}>{t.event}</Th>
             <Th className={COL.name}>{t.counterparty}</Th>
             <Th className={COL.wide}>
               <span title={t.accountStoreHint}>{t.accountOrderStore}</span>
@@ -228,12 +239,23 @@ function AccountTable({
             return (
               <tr
                 key={`${r.id}-${i}`}
-                className={cx("relative hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
+                className={cx(
+                  "relative hover:bg-surface-hover [&:last-child>td]:border-b-0",
+                  r.group === "withdrawal" && "bg-badge-info/40",
+                  selectable && tickedRowClass,
+                )}
               >
+                {selectable ? (
+                  <RowCheckbox
+                    id={r.id}
+                    label={selectRowLabel(ctx.lang, `${eventLabel(r.code, r.group, ctx.lang)} · ${when} · ${formatMoney(r.net, r.currency, ctx.lang)}`)}
+                    variant="cell"
+                  />
+                ) : null}
                 <Td className={cx(COL.wide, "text-subdued")}>
                   <TxnWhen iso={r.date} timeZone={timeZone} lang={ctx.lang} />
                 </Td>
-                <Td wrap className="@max-[58rem]:pl-4">
+                <Td wrap className={eventPad}>
                   <span className="flex flex-col leading-4">
                     <span className={cx("text-ink", r.group === "withdrawal" && "font-semibold")}>
                       <TxnLabel txn={r} lang={ctx.lang} />

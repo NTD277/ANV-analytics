@@ -12,7 +12,7 @@ import { getStore } from "@/lib/stores/repository";
  * GET /[lang]/s/[store]/paypal/account/export — the store's whole PayPal account as CSV (the PayPal account page's
  * columns: Store and Balance included), dates in UTC (every PayPal account's).
  *
- * Query: scope=current|all|search|dates, format=excel|plain, the page's params (range/from/to, event, page),
+ * Query: scope=current|all|search|dates|selected (+ ids=<the ticked rows' ids>), format=excel|plain, the page's params (range/from/to, event, page),
  * efrom/eto=YYYY-MM-DD (dates scope, inclusive). PayPal is read completely before the response starts, so a PayPal
  * error is a real HTTP error rather than a cut-off file. Never cached.
  */

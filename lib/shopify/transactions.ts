@@ -209,6 +209,22 @@ export function accountError(errors: GraphqlError[]): TxnError {
 
 /* ------------------------------------------------------------------ balance transactions page */
 
+/** A balance transaction's fields (RawTxn), for the page query and the by-id lookup. */
+const TXN_NODE_FIELDS = /* GraphQL */ `
+          id
+          type
+          test
+          transactionDate
+          sourceType
+          adjustmentReason
+          sourceOrderTransactionId
+          amount { amount currencyCode }
+          fee { amount }
+          net { amount }
+          associatedOrder { id name }
+          associatedPayout { id status }
+`;
+
 export const TXN_PAGE_QUERY = /* GraphQL */ `
   query BalanceTransactions(
     $first: Int
@@ -231,21 +247,17 @@ export const TXN_PAGE_QUERY = /* GraphQL */ `
         reverse: $reverse
       ) {
         pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
-        nodes {
-          id
-          type
-          test
-          transactionDate
-          sourceType
-          adjustmentReason
-          sourceOrderTransactionId
-          amount { amount currencyCode }
-          fee { amount }
-          net { amount }
-          associatedOrder { id name }
-          associatedPayout { id status }
-        }
+        nodes { ${TXN_NODE_FIELDS} }
       }
+    }
+  }
+`;
+
+/** The balance transactions ticked on the Order transactions page (export scope "selected"), by id. */
+const TXN_NODES_QUERY = /* GraphQL */ `
+  query BalanceTransactionNodes($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on ShopifyPaymentsBalanceTransaction { ${TXN_NODE_FIELDS} }
     }
   }
 `;
@@ -307,6 +319,30 @@ export async function fetchTxnPage(gql: Gql, req: PageRequest): Promise<{ ok: tr
   const acc = data.shopifyPaymentsAccount;
   if (!acc) return { ok: false, error: accountError(errors) };
   return { ok: true, data: { rows: acc.balanceTransactions.nodes.map(toBaseTxn), pageInfo: acc.balanceTransactions.pageInfo } };
+}
+
+/**
+ * Balance transactions by numeric id, in the order of `ids` (the order they were ticked on the page, i.e. the page's
+ * own order). An id Shopify doesn't return (another store's, a typo) is left out, not an error. ≤ 250 ids.
+ */
+export async function fetchTxnsByIds(gql: Gql, ids: readonly string[]): Promise<{ ok: true; data: BaseTxn[] } | { ok: false; error: TxnError }> {
+  if (!ids.length) return { ok: true, data: [] };
+  const { data, errors } = await gql<{ nodes: (RawTxn | Record<string, never> | null)[] | null }>(TXN_NODES_QUERY, {
+    ids: ids.map((id) => `gid://shopify/ShopifyPaymentsBalanceTransaction/${id}`),
+  });
+  if (!data?.nodes) {
+    const e = errors[0];
+    if (e && (e.extensions?.code === "ACCESS_DENIED" || /access denied/i.test(e.message))) return { ok: false, error: { code: "access_denied", message: e.message } };
+    return { ok: false, error: { code: "graphql_error", message: e?.message ?? "Shopify returned no transactions." } };
+  }
+  const found = new Map<string, BaseTxn>();
+  for (const n of data.nodes) {
+    if (n && "id" in n && typeof n.id === "string") {
+      const row = toBaseTxn(n as RawTxn);
+      found.set(row.id, row);
+    }
+  }
+  return { ok: true, data: ids.flatMap((id) => found.get(id) ?? []) };
 }
 
 /* ------------------------------------------------------------------ order transactions (card, presentment, fees) */

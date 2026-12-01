@@ -12,7 +12,7 @@ import { getStore } from "@/lib/stores/repository";
 /**
  * GET /[lang]/s/[store]/payouts/transactions/export — Shopify-format CSV of Shopify Payments balance transactions.
  *
- * Query: scope=current|all|search|dates, format=excel|plain, the page filters (type, payout_status, range/from/to),
+ * Query: scope=current|all|search|dates|selected (+ ids=<the ticked rows' ids>), format=excel|plain, the page filters (type, payout_status, range/from/to),
  * dir=asc, after|before (current page), efrom/eto=YYYY-MM-DD (dates scope, shop timezone, inclusive).
  * Streams the header immediately, then one enriched page at a time. Never cached.
  */

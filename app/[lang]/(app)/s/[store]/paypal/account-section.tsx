@@ -1,12 +1,14 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ClearFilters, FilterPill } from "@/components/client/filters";
+import { RowCheckbox, SelectAllTh, SelectionRows } from "@/components/client/selection";
 import { UpdatedAt } from "@/components/client/updated-at";
 import { DateRangeControl } from "@/components/date-range-control";
 import { PaypalDisputesCard } from "@/components/paypal/disputes";
 import { disputesErrorText, PaypalErrorNote } from "@/components/paypal/error-note";
 import { pageNumber, pickMany, type SP } from "@/components/payouts/params";
 import { Money, PaypalErrorBanner, totalsByCurrency } from "@/components/payouts/ui";
+import { selectRowLabel, tickedRowClass } from "@/components/selection-labels";
 import { InfoTip } from "@/components/ui/info-tip";
 import { CursorPagination, hrefWith } from "@/components/ui/nav";
 import { Badge, Banner, Card, cx, EmptyState, stretchedLink, Table, Td, Th, type BadgeTone } from "@/components/ui/primitives";
@@ -194,12 +196,15 @@ export async function PaypalActivity({
   range,
   today,
   nowMs,
+  selectable = false,
 }: {
   ctx: StoreContext;
   sp: SP;
   range: ResolvedRange;
   today: string;
   nowMs: number;
+  /** Shopify-style row checkboxes (inside a SelectionProvider: the page's exports act on the ticked rows). */
+  selectable?: boolean;
 }) {
   const t = paypalMessages[ctx.lang];
   const c = common[ctx.lang];
@@ -282,7 +287,7 @@ export async function PaypalActivity({
           </div>
         ) : null}
         {pageRows.length ? (
-          <ActivityTable rows={pageRows} ctx={ctx} orderByInvoice={orderByInvoice} />
+          <ActivityTable rows={pageRows} ctx={ctx} orderByInvoice={orderByInvoice} selectable={selectable} />
         ) : events.length ? (
           <EmptyState title={c.noResults} hint={c.noResultsFiltersHint} />
         ) : (
@@ -550,20 +555,25 @@ function ActivityTable({
   rows,
   ctx,
   orderByInvoice,
+  selectable,
 }: {
   rows: PaypalTxn[];
   ctx: StoreContext;
   orderByInvoice: Record<string, { id: string; name: string }>;
+  selectable: boolean;
 }) {
   const t = paypalMessages[ctx.lang];
+  // the Date cell (first:pl-4) is hidden on narrow tables: the event is the first column then — unless the checkbox is
+  const eventPad = selectable ? undefined : "@max-2xl:pl-4";
   return (
     <div className="@container">
+      {selectable ? <SelectionRows ids={rows.map((r) => r.id)} /> : null}
       <Table>
         <thead>
           <tr>
+            {selectable ? <SelectAllTh /> : null}
             <Th className={COL.date}>{t.date}</Th>
-            {/* the Date cell (first:pl-4) is hidden on narrow tables: the event is the first column then */}
-            <Th className="@max-2xl:pl-4">{t.event}</Th>
+            <Th className={eventPad}>{t.event}</Th>
             <Th className={COL.status}>{t.status}</Th>
             <Th className={COL.name}>{t.counterparty}</Th>
             <Th className={COL.invoice}>{t.invoice}</Th>
@@ -593,12 +603,23 @@ function ActivityTable({
             return (
               <tr
                 key={`${r.id}-${i}`}
-                className={cx("relative hover:bg-surface-hover [&:last-child>td]:border-b-0", r.group === "withdrawal" && "bg-badge-info/40")}
+                className={cx(
+                  "relative hover:bg-surface-hover [&:last-child>td]:border-b-0",
+                  r.group === "withdrawal" && "bg-badge-info/40",
+                  selectable && tickedRowClass,
+                )}
               >
+                {selectable ? (
+                  <RowCheckbox
+                    id={r.id}
+                    label={selectRowLabel(ctx.lang, `${eventLabel(r.code, r.group, ctx.lang)} · ${formatDateTime(r.date, ctx.timeZone, ctx.lang)} · ${formatMoney(r.net, r.currency, ctx.lang)}`)}
+                    variant="cell"
+                  />
+                ) : null}
                 <Td className={cx(COL.date, "text-subdued")}>
                   <TxnWhen iso={r.date} timeZone={ctx.timeZone} lang={ctx.lang} />
                 </Td>
-                <Td wrap className="@max-2xl:pl-4">
+                <Td wrap className={eventPad}>
                   <span className="flex flex-col leading-4">
                     <span className={cx("text-ink", r.group === "withdrawal" && "font-semibold")}>
                       <TxnLabel txn={r} lang={ctx.lang} />

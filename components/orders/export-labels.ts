@@ -18,6 +18,8 @@ export function orderExportLabels(lang: Locale): ExportLabels {
     exportButton: o.exportButton,
     exportTitle: o.exportTitle,
     scopeAll: o.scopeAll,
+    scopeSelected: o.scopeSelected,
+    scopeSelectedOne: o.scopeSelectedOne,
     scopeSearch: o.scopeSearch,
     scopeSearchMore: o.scopeSearchMore,
     scopeSearchNone: o.scopeSearchNone,

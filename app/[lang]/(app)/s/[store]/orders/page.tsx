@@ -3,6 +3,7 @@ import { Suspense, type ReactNode } from "react";
 import { ClearFilters, FilterPill, SearchField, TransitionLink } from "@/components/client/filters";
 import { MonthFilter } from "@/components/client/month-filter";
 import { RefreshButton } from "@/components/client/refresh-button";
+import { SelectionProvider } from "@/components/client/selection";
 import { PendingArea } from "@/components/client/url-state";
 import { DateRangeControl } from "@/components/date-range-control";
 import { orderAllStoresLabels, orderExportLabels, orderSheetLabels } from "@/components/orders/export-labels";
@@ -15,6 +16,7 @@ import { ExportDialog } from "@/components/payouts/export-dialog";
 import { SheetExportDialog, type SheetInfo } from "@/components/payouts/sheet-export-dialog";
 import { SheetsMenu } from "@/components/payouts/sheets-menu";
 import { DataUpdatedAt, SubtitleLine } from "@/components/payouts/ui";
+import { selectionKey, selectionLabels } from "@/components/selection-labels";
 import { StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { hrefWith, ViewTabs } from "@/components/ui/nav";
@@ -200,8 +202,10 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
 
   const metricsRange = range ? { from: range.from, to: range.to } : { from: today, to: today };
   const metricsLabel = !range ? t.metricToday : range.preset === "custom" ? formatRangeLabel(range.from, range.to, lang) : dates[lang][range.preset];
+  // row checkboxes go with the exports they feed (the demo store has none)
+  const selectable = !isDemoStore(ctx.store);
 
-  return (
+  const content = (
     <Page
       title={t.title}
       wide
@@ -309,11 +313,20 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
               searchParams={sp}
               filtered={filtered}
               args={listArgs}
+              selectable={selectable}
             />
           </Suspense>
         </PendingArea>
       </Card>
     </Page>
+  );
+  // Shopify-style row selection: the export dialogs in the header export the ticked orders (2026-12-01)
+  return selectable ? (
+    <SelectionProvider resetKey={selectionKey(sp)} labels={selectionLabels(lang, t)} locale={intlLocale[lang]}>
+      {content}
+    </SelectionProvider>
+  ) : (
+    content
   );
 }
 
