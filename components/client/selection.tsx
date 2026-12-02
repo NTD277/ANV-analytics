@@ -8,15 +8,20 @@ import { fmt } from "@/lib/i18n/config";
 
 /**
  * Shopify-style row selection for the lists that have exports (Orders, Order transactions, PayPal, PayPal account),
- * user request 2026-12-01:
- *  - a checkbox on every row and one in the header (all on this page; a click while some are ticked unticks all, as
- *    in Shopify). Shift+click ticks or unticks the rows between the last one clicked and this one;
- *  - once a row is ticked, a bar covers the header row: "3 selected ⌄" (select all on this page / select all N
- *    matching the filters / unselect all) and the page's export buttons — which open the page's own Export and
- *    Export to Sheets dialogs on "Selected: N" (or on "N matching your search" / "All" after "Select all N");
- *  - like Shopify, a tick belongs to the page on screen: another page, filter or sort (`resetKey`) starts empty.
+ * user requests 2026-12-01:
+ *  - a checkbox on every row and one in the header for the page on screen (none of its rows ticked → tick them all;
+ *    some or all → untick this page's rows). Shift+click ticks or unticks the rows between the last one clicked and
+ *    this one;
+ *  - ticks persist across the list's pages: 50 ticked on page 1, then 10 on page 2 = 60 selected, and page 1 still
+ *    shows its 50 when you come back. Another filter, sort, view or date range (`resetKey`) is another list and
+ *    starts empty, like Shopify;
+ *  - while anything is ticked (on any page), a bar covers the header row: "60 selected ⌄" (select all on this page /
+ *    select all N matching the filters / unselect all) and the page's export buttons — which open the page's own
+ *    Export and Export to Sheets dialogs on "Selected: 60" (or on "N matching your search" / "All" after "Select all
+ *    N"). An export takes at most MAX_SELECTED_IDS rows (lib/export-limits.ts).
  *
- * The provider wraps the whole page (the header's export dialogs and the table). The table (a server component)
+ * The provider wraps the whole page (the header's export dialogs and the table) and stays mounted while the URL's
+ * query changes (Next keeps a page's client state across search-param navigations). The table (a server component)
  * renders RowCheckbox / SelectAllTh / SelectAllControl and lists its row ids once with <SelectionRows>; the export
  * dialogs read the selection (useSelection) and register themselves as the bar's buttons (useSelectionAction).
  */
@@ -40,7 +45,10 @@ export type SelectionLabels = {
   actions: string;
 };
 
-/** What an export dialog opens with: the ticked rows (in the page's order), or every row the filters match. */
+/**
+ * What an export dialog opens with: the ticked rows of every page (in the order they were ticked: each export puts
+ * them back in the list's order), or every row the filters match.
+ */
 export type SelectionSnapshot = { ids: string[]; allMatching: boolean };
 
 /** How many rows the page's filters match (the export dialogs' ScopeContext), for "Select all N". */
@@ -62,10 +70,11 @@ type Action = SelectionActionSpec & { key: string; owner: string; run: () => voi
 type Picked = {
   /** The resetKey the ticks belong to: under another one nothing is ticked. */
   key: string;
+  /** The ticked rows of every page of the list, in the order they were ticked. */
   ids: ReadonlySet<string>;
   /** "Select all N": every row the filters match, on every page. */
   all: boolean;
-  /** The row clicked last (Shift+click ranges start there). */
+  /** The row clicked last (Shift+click ranges start there, when it is on the page on screen). */
   anchor: string | null;
 };
 
@@ -74,10 +83,15 @@ type Ctx = {
   pageIds: readonly string[];
   isTicked: (id: string) => boolean;
   /** Ticked rows on screen (every one after "Select all N"). */
-  count: number;
+  pageCount: number;
+  /** Ticked rows on every page (the bar's "60 selected"); 0 after "Select all N" (allMatching). */
+  total: number;
   allMatching: boolean;
   toggle: (id: string, on: boolean, range: boolean) => void;
+  /** Ticks every row on screen, keeping the other pages' ticks (only this page's after "Select all N"). */
   selectPage: () => void;
+  /** Unticks the rows on screen, keeping the other pages' ticks (nothing after "Select all N"). */
+  unselectPage: () => void;
   selectMatching: () => void;
   clear: () => void;
   snapshot: () => SelectionSnapshot;
@@ -130,25 +144,29 @@ export function SelectionProvider({
     [],
   );
 
-  // Another page / filter / sort: its ticks are dropped for good (going back to the first list doesn't bring them
-  // back), and until that update lands they are already treated as gone.
+  // Another filter / sort / view / date range (not another page: resetKey leaves the paging out): its ticks are
+  // dropped for good (going back to the first list doesn't bring them back), and until that update lands they are
+  // already treated as gone.
   if (picked.key !== resetKey) setPicked({ key: resetKey, ids: NONE, all: false, anchor: null });
   const current = picked.key === resetKey ? picked : null;
   const ids = current?.ids ?? NONE;
   const all = current?.all ?? false;
   const anchor = current?.anchor ?? null;
-  const count = all ? pageIds.length : pageIds.reduce((n, id) => (ids.has(id) ? n + 1 : n), 0);
+  const pageCount = all ? pageIds.length : pageIds.reduce((n, id) => (ids.has(id) ? n + 1 : n), 0);
+  const total = all ? 0 : ids.size;
 
   const value = useMemo<Ctx>(() => {
     const write = (next: Omit<Picked, "key">) => setPicked({ key: resetKey, ...next });
     return {
       pageIds,
       isTicked: (id) => all || ids.has(id),
-      count,
+      pageCount,
+      total,
       allMatching: all,
       toggle: (id, on, range) => {
-        // after "Select all N", unticking a row leaves this page's other rows ticked (like Shopify)
-        const next = new Set(all ? pageIds : [...ids].filter((x) => pageIds.includes(x)));
+        // after "Select all N", unticking a row leaves this page's other rows ticked (like Shopify); otherwise the
+        // other pages' ticks stay as they are
+        const next = new Set(all ? pageIds : ids);
         const from = anchor ? pageIds.indexOf(anchor) : -1;
         const to = pageIds.indexOf(id);
         const span = range && from >= 0 && to >= 0 ? pageIds.slice(Math.min(from, to), Math.max(from, to) + 1) : [id];
@@ -158,17 +176,22 @@ export function SelectionProvider({
         }
         write({ ids: next, all: false, anchor: id });
       },
-      selectPage: () => write({ ids: new Set(pageIds), all: false, anchor: null }),
+      selectPage: () => write({ ids: all ? new Set(pageIds) : new Set([...ids, ...pageIds]), all: false, anchor: null }),
+      unselectPage: () => {
+        const next = new Set(all ? NONE : ids);
+        for (const x of pageIds) next.delete(x);
+        write({ ids: next, all: false, anchor: null });
+      },
       selectMatching: () => write({ ids: new Set(pageIds), all: true, anchor: null }),
       clear: () => write({ ids: NONE, all: false, anchor: null }),
-      snapshot: () => (all ? { ids: [], allMatching: true } : { ids: pageIds.filter((x) => ids.has(x)), allMatching: false }),
+      snapshot: () => (all ? { ids: [], allMatching: true } : { ids: [...ids], allMatching: false }),
       setRows,
       setAction,
       actions: Object.values(actionMap).sort((a, b) => a.order - b.order),
       labels,
       locale,
     };
-  }, [resetKey, pageIds, ids, all, anchor, count, setRows, setAction, actionMap, labels, locale]);
+  }, [resetKey, pageIds, ids, all, anchor, pageCount, total, setRows, setAction, actionMap, labels, locale]);
 
   return <SelectionCtx value={value}>{children}</SelectionCtx>;
 }
@@ -248,13 +271,13 @@ export function RowCheckbox({ id, label, variant }: { id: string; label: string;
   );
 }
 
-/** The header checkbox: ticked when every row on the page is, a dash when some are. */
+/** The header checkbox, for the page on screen: ticked when every row on it is, a dash when some are. */
 function HeaderCheckbox() {
   const ctx = use(SelectionCtx)!;
   const ref = useRef<HTMLInputElement>(null);
-  const total = ctx.pageIds.length;
-  const every = total > 0 && ctx.count === total;
-  const some = ctx.count > 0 && !every;
+  const rows = ctx.pageIds.length;
+  const every = rows > 0 && ctx.pageCount === rows;
+  const some = ctx.pageCount > 0 && !every;
   useLayoutEffect(() => {
     if (ref.current) ref.current.indeterminate = some;
   }, [some]);
@@ -265,10 +288,11 @@ function HeaderCheckbox() {
       data-select-all=""
       className={CHECKBOX}
       checked={every}
-      disabled={total === 0}
+      disabled={rows === 0}
       aria-label={ctx.labels.selectPage}
-      // like Shopify: none ticked → tick the page; some or all → untick everything
-      onChange={() => (ctx.count > 0 ? ctx.clear() : ctx.selectPage())}
+      // like Shopify, for this page: none of its rows ticked → tick them; some or all → untick them (the other
+      // pages' ticks stay; after "Select all N" everything goes)
+      onChange={() => (ctx.allMatching ? ctx.clear() : ctx.pageCount > 0 ? ctx.unselectPage() : ctx.selectPage())}
     />
   );
 }
@@ -310,8 +334,9 @@ export function SelectAllControl() {
 function SelectionBar({ className }: { className: string }) {
   const ctx = use(SelectionCtx)!;
   const bar = useRef<HTMLDivElement>(null);
-  const { labels: l, count, allMatching, pageIds, actions } = ctx;
-  if (!count) return null;
+  const { labels: l, pageCount, total, allMatching, pageIds, actions } = ctx;
+  // shown while anything is ticked, on this page or another one (page 2 with none of its own: "50 selected")
+  if (!total && !allMatching) return null;
   // "Unselect all" removes the bar (and the menu item holding the focus): the header checkbox gets the focus
   const clearAndRefocus = () => {
     const box = bar.current?.parentElement?.querySelector<HTMLInputElement>("input[type=checkbox]");
@@ -320,12 +345,12 @@ function SelectionBar({ className }: { className: string }) {
   };
   const nf = new Intl.NumberFormat(ctx.locale);
   const matching = actions[0]?.matching ?? null;
-  const total = matching?.count == null ? null : `${nf.format(matching.count)}${matching.hasMore ? "+" : ""}`;
+  const matched = matching?.count == null ? null : `${nf.format(matching.count)}${matching.hasMore ? "+" : ""}`;
   // "Select all N" only when the filters match more rows than this page shows
   const more = matching != null && (matching.hasMore || matching.count == null || matching.count > pageIds.length);
-  const every = count === pageIds.length;
-  const selectMatchingLabel = total ? fmt(l.selectMatching, { count: total }) : l.selectMatchingNone;
-  const status = allMatching ? (total ? fmt(l.allSelected, { count: total }) : l.allSelectedNone) : fmt(l.selected, { count: nf.format(count) });
+  const every = pageIds.length > 0 && pageCount === pageIds.length;
+  const selectMatchingLabel = matched ? fmt(l.selectMatching, { count: matched }) : l.selectMatchingNone;
+  const status = allMatching ? (matched ? fmt(l.allSelected, { count: matched }) : l.allSelectedNone) : fmt(l.selected, { count: nf.format(total) });
   const item = "rounded-lg px-2 py-2 text-left text-[13px] text-ink hover:bg-surface-hover";
   return (
     <div

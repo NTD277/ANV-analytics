@@ -26,15 +26,23 @@ export function selectionLabels(lang: Locale, list: ListLabels): SelectionLabels
 }
 
 /**
- * The selection's reset key: the page's whole URL query. Another page, filter, sort or date range is another list,
- * on which nothing is ticked (like Shopify).
+ * The list's paging params (orders / order transactions: after, before, p; PayPal: page): moving between the pages
+ * of a list keeps its ticks (user request 2026-12-01: tick 50 on page 1, then 10 more on page 2 = 60).
  */
-export function selectionKey(sp: Record<string, string | string[] | undefined>): string {
-  return JSON.stringify(
+const PAGING_PARAMS: ReadonlySet<string> = new Set(["after", "before", "p", "page"]);
+
+/**
+ * The selection's reset key: the store and the page's URL query without its paging. Another filter, sort, view or
+ * date range is another list, on which nothing is ticked (like Shopify); another page of the same list is not.
+ */
+export function selectionKey(storeId: string, sp: Record<string, string | string[] | undefined>): string {
+  return JSON.stringify([
+    storeId,
     Object.keys(sp)
+      .filter((k) => !PAGING_PARAMS.has(k))
       .sort()
       .map((k) => [k, sp[k] ?? null]),
-  );
+  ]);
 }
 
 /**

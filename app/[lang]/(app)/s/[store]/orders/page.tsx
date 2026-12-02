@@ -322,7 +322,7 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
   );
   // Shopify-style row selection: the export dialogs in the header export the ticked orders (2026-12-01)
   return selectable ? (
-    <SelectionProvider resetKey={selectionKey(sp)} labels={selectionLabels(lang, t)} locale={intlLocale[lang]}>
+    <SelectionProvider resetKey={selectionKey(ctx.storeId, sp)} labels={selectionLabels(lang, t)} locale={intlLocale[lang]}>
       {content}
     </SelectionProvider>
   ) : (

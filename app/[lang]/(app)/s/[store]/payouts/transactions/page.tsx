@@ -143,7 +143,7 @@ async function TransactionsView({
 
   // Shopify-style row checkboxes: the header's exports export the ticked transactions (2026-12-01)
   return (
-    <SelectionProvider resetKey={selectionKey(sp)} labels={selectionLabels(ctx.lang, t)} locale={intlLocale[ctx.lang]}>
+    <SelectionProvider resetKey={selectionKey(ctx.storeId, sp)} labels={selectionLabels(ctx.lang, t)} locale={intlLocale[ctx.lang]}>
       <Page
         title={title}
         subtitle={
@@ -169,7 +169,7 @@ async function TransactionsView({
                   </>
                 }
               >
-                <ExportAction ctx={ctx} data={data} today={today} filtersActive={filtersActive} month={month} months={months} />
+                <ExportAction ctx={ctx} data={data} paged={sp} today={today} filtersActive={filtersActive} month={month} months={months} />
               </Suspense>
             </SheetsMenu>
           </>
@@ -251,9 +251,12 @@ async function ExportAction({
   filtersActive,
   month,
   months,
+  paged,
 }: {
   ctx: StoreContext;
   data: Promise<TxnsResult>;
+  /** The page's URL query (its cursor says whether this is the list's first page). */
+  paged: SP;
   today: string;
   filtersActive: boolean;
   /** Month filter ("YYYY-MM"): both exports default to that month. */
@@ -262,9 +265,14 @@ async function ExportAction({
   months: string[];
 }): Promise<ReactNode> {
   const [res, sheet] = await Promise.all([data, sheetInfo(ctx, today)]);
+  // Shopify gives no count of the matching transactions: this page's rows are it only on a one-page list's page.
+  // Any other page (a cursor, or rows before it) → unknown ("Select all transactions" in the selection bar, which
+  // ticks span since 2026-12-01; "transactions matching your search" in the dialogs), never this page's 12 rows.
+  const { after, before } = cursors(paged);
+  const firstPage = res.ok && !after && !before && !res.data.pageInfo.hasPreviousPage;
   const scope = {
-    currentCount: res.ok ? res.data.rows.length : 0,
-    hasMore: res.ok && res.data.pageInfo.hasNextPage,
+    currentCount: res.ok ? (firstPage ? res.data.rows.length : null) : 0,
+    hasMore: res.ok && (res.data.pageInfo.hasNextPage || !firstPage),
     filtersActive,
     today,
     locale: intlLocale[ctx.lang],

@@ -1,5 +1,6 @@
 import "server-only";
 import { addDays, isValidYmd, resolveRange, todayInZone, tzOffsetMinutes, zonedDayStartISO } from "@/lib/date-range";
+import { MAX_SELECTED_IDS } from "@/lib/export-limits";
 import {
   createAvailableOnIndex,
   EMPTY_SEARCH,
@@ -16,6 +17,7 @@ import {
   type OrderTxnInfo,
   type PayoutInfo,
   type RestGet,
+  type TxnError,
   type TxnRow,
   type TxnPage,
   type TxnSearch,
@@ -53,12 +55,11 @@ export const EXPORT_SCOPES = ["current", "all", "search", "dates", "selected"] a
 export type ExportScope = (typeof EXPORT_SCOPES)[number];
 export type ExportFormat = "excel" | "plain";
 
-/** Rows a "selected" export may name: a page holds 50, so this only stops a hand-made request. */
-export const MAX_SELECTED_IDS = 100;
-
 /**
  * The `ids` of a "selected" export (comma-separated, repeatable), each matching `pattern`, without repeats, in the
- * order given (the page's). None, a malformed one or more than MAX_SELECTED_IDS → a 400 message.
+ * order given. The rows may come from several pages of the list (the ticks persist across its pages); each export
+ * puts them back in the list's order. None, a malformed one or more than MAX_SELECTED_IDS (lib/export-limits.ts) →
+ * a 400 message.
  */
 export function parseSelectedIds(sp: URLSearchParams, pattern: RegExp): { ok: true; ids: string[] } | { ok: false; message: string } {
   const ids = [
@@ -93,7 +94,7 @@ export type ExportRequest = {
   today: string;
   /** Rows per page on the transactions page (the "current" scope exports exactly that page). */
   pageSize: number;
-  /** Numeric balance-transaction ids, in the page's order ("selected" scope). */
+  /** Numeric balance-transaction ids, ticked on one or more pages of the list ("selected" scope). */
   ids?: string[];
 };
 
@@ -243,12 +244,45 @@ export async function fetchCheckoutIds(rest: RestGet, orderIds: string[], cache?
 
 /* ------------------------------------------------------------------ scopes */
 
+/** Rows per batch of a "selected" export: each batch is enriched like one page of the list. */
+const SELECTED_BATCH = 50;
+/**
+ * The most processed dates one batch of a "selected" export spans: its "available on" lookup searches the days from
+ * its oldest row on (fetchAvailableOnDates), so rows ticked far apart go to separate batches.
+ */
+const SELECTED_SPAN_MS = 3 * 86_400_000;
+
+/**
+ * The ticked transactions in the list's order — processed date, newest first unless dir=asc, like the list
+ * (balanceTransactions sortKey PROCESSED_AT), equal dates by id — cut into batches of at most SELECTED_BATCH rows
+ * spanning at most SELECTED_SPAN_MS. The ticks may come from several pages, in any order.
+ */
+export function selectedTxnBatches(rows: readonly BaseTxn[], reverse: boolean): BaseTxn[][] {
+  const at = (r: BaseTxn) => Date.parse(r.date) || 0;
+  const byId = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0); // numeric strings
+  const sorted = [...rows].sort((a, b) => {
+    const d = at(a) - at(b) || byId(a.id, b.id);
+    return reverse ? -d : d;
+  });
+  const batches: BaseTxn[][] = [];
+  let batch: BaseTxn[] = [];
+  for (const row of sorted) {
+    if (batch.length && (batch.length >= SELECTED_BATCH || Math.abs(at(row) - at(batch[0])) > SELECTED_SPAN_MS)) {
+      batches.push(batch);
+      batch = [];
+    }
+    batch.push(row);
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
 /** The search + paging an export scope means. */
 export function exportPlan(req: ExportRequest): { search: TxnSearch; size: number; after: string | null; before: string | null; single: boolean } {
   switch (req.scope) {
     case "selected":
-      // read by id (exportTransactionRows), never searched: no filter, one batch
-      return { search: EMPTY_SEARCH, size: req.ids?.length ?? 0, after: null, before: null, single: true };
+      // read by id and cut into batches (exportTransactionRows, selectedTxnBatches), never searched: no filter
+      return { search: EMPTY_SEARCH, size: SELECTED_BATCH, after: null, before: null, single: false };
     case "current":
       return { search: req.search, size: req.pageSize, after: req.after, before: req.before, single: true };
     case "search":
@@ -298,7 +332,8 @@ export async function* exportTransactionRows(io: ExportIO, req: ExportRequest): 
   ]
     .filter(Boolean)
     .join(" ");
-  const availableIndex = plan.single ? null : createAvailableOnIndex(io.gql, req.timeZone, bounds || null);
+  // (a "selected" export's batches are far apart in time: each looks up its own days, fetchAvailableOnDates)
+  const availableIndex = plan.single || req.scope === "selected" ? null : createAvailableOnIndex(io.gql, req.timeZone, bounds || null);
 
   const enrich = async (rows: BaseTxn[]): Promise<ExportedRow[]> => {
     if (!rows.length) return [];
@@ -319,13 +354,21 @@ export async function* exportTransactionRows(io: ExportIO, req: ExportRequest): 
   };
 
   type PageResult = Awaited<ReturnType<typeof fetchTxnPage>>;
+  // "selected": the ticked rows by id (they may sit anywhere in the store's history), read once, then served as
+  // pages of batches (the cursor is the batch's index)
+  let selected: Promise<{ ok: true; data: BaseTxn[][] } | { ok: false; error: TxnError }> | null = null;
+  const selectedPage = (after: string | null): Promise<PageResult> =>
+    (selected ??= fetchTxnsByIds(io.gql, req.ids ?? []).then((r) => (r.ok ? { ok: true as const, data: selectedTxnBatches(r.data, req.reverse) } : r))).then(
+      (r): PageResult => {
+        if (!r.ok) return r;
+        const i = Number(after ?? 0) || 0;
+        const next = i + 1 < r.data.length;
+        const pageInfo = { hasNextPage: next, hasPreviousPage: i > 0, startCursor: String(i), endCursor: next ? String(i + 1) : null };
+        return { ok: true, data: { rows: r.data[i] ?? [], pageInfo } };
+      },
+    );
   const fetchPage = (after: string | null, before: string | null): Promise<PageResult> =>
-    req.scope === "selected"
-      ? // the ticked rows by id, in the page's order (they may sit anywhere in the store's history)
-        fetchTxnsByIds(io.gql, req.ids ?? []).then((r): PageResult =>
-          r.ok ? { ok: true, data: { rows: r.data, pageInfo: { hasNextPage: false, hasPreviousPage: false, startCursor: null, endCursor: null } } } : r,
-        )
-      : fetchTxnPage(io.gql, { search: plan.search, reverse: req.reverse, size: plan.size, after, before });
+    req.scope === "selected" ? selectedPage(after) : fetchTxnPage(io.gql, { search: plan.search, reverse: req.reverse, size: plan.size, after, before });
 
   let fetching: Promise<PageResult> | null = fetchPage(plan.after, plan.before);
   const queue: Promise<ExportedRow[]>[] = [];

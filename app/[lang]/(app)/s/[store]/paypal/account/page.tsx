@@ -150,7 +150,7 @@ async function AccountView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[
     </Page>
   );
   return selectable ? (
-    <SelectionProvider resetKey={selectionKey(sp)} labels={selectionLabels(ctx.lang, t)} locale={intlLocale[ctx.lang]}>
+    <SelectionProvider resetKey={selectionKey(ctx.storeId, sp)} labels={selectionLabels(ctx.lang, t)} locale={intlLocale[ctx.lang]}>
       {content}
     </SelectionProvider>
   ) : (

@@ -647,6 +647,19 @@ export const payoutsHandlers: DemoHandlers = {
     };
   },
 
+  /** The rows ticked on Order transactions, by id (the "selected" export: fetchTxnsByIds); unknown ids → null. */
+  BalanceTransactionNodes: (v) => {
+    const w = world();
+    const byId = new Map(w.txns.map((t) => [String(t.id), t]));
+    const ids = Array.isArray(v.ids) ? (v.ids as string[]) : [];
+    return {
+      nodes: ids.map((gid) => {
+        const t = byId.get(String(gid).slice(String(gid).lastIndexOf("/") + 1));
+        return t ? txnNode(w, t) : null;
+      }),
+    };
+  },
+
   /** Id-only search used for payout_date / available_on lookups (transfers included). */
   BalanceTransactionIds: (v) => {
     const w = world();

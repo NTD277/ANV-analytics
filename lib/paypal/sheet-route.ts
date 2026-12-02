@@ -1,4 +1,5 @@
 import "server-only";
+import { MAX_EXPORT_PARAMS } from "@/lib/export-limits";
 import type { NextRequest } from "next/server";
 import { isSameOriginJson } from "@/lib/auth/same-origin";
 import { SESSION_COOKIE, SUPERADMIN_COOKIE, verifySessionToken, verifySuperadminToken } from "@/lib/auth/session";
@@ -140,7 +141,7 @@ export async function paypalSheetPost(req: NextRequest, params: RouteParams, kin
   const { store, setup, timeZone } = loaded;
 
   const body = (await req.json().catch(() => null)) as { params?: unknown; tab?: unknown } | null;
-  const query = new URLSearchParams(typeof body?.params === "string" ? body.params.slice(0, 16_384) : "");
+  const query = new URLSearchParams(typeof body?.params === "string" ? body.params.slice(0, MAX_EXPORT_PARAMS) : "");
   const parsed = parsePaypalExportParams(query, { timeZone, now: new Date(started) });
   if (!parsed.ok) return fail("bad_request", parsed.message, 400);
   // "SOL Footwear PayPal" and its month tabs ("… 11/26") may be created; for an account only "name@example.com"

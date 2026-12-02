@@ -504,8 +504,9 @@ export function ordersExportPlan(req: OrdersExportRequest): Plan {
   const bulk = { sortKey: "CREATED_AT", reverse: false, size: EXPORT_PAGE_SIZE, after: null, before: null, single: false };
   switch (req.scope) {
     case "selected": {
-      // exactly the ticked orders ("id:1 OR id:2 …" — checked on a real store: exact, ≤ 100 ids, cost ≈ 7), whatever
-      // the page's filters say now, in the page's sort (so the file lists them as the page did)
+      // exactly the ticked orders, from however many pages ("id:1 OR id:2 …" — checked on a real store: exact with up
+      // to 500 ids = MAX_SELECTED_IDS), whatever the page's filters say now, in the list's sort (so the file lists
+      // them as the list does, whichever order they were ticked in)
       const ids = req.ids ?? [];
       if (!ids.length) throw new ExportError("bad_request", "No orders are selected.");
       return {

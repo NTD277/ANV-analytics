@@ -1,6 +1,7 @@
 import { io } from "next/cache";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
+import { postedExportParams } from "@/lib/export-request";
 import { isLocale } from "@/lib/i18n/config";
 import { adminGraphql } from "@/lib/shopify/client";
 import { exportOrdersCsv, ordersExportFileName, parseOrdersExportParams } from "@/lib/shopify/orders-export";
@@ -15,15 +16,27 @@ import { getStore } from "@/lib/stores/repository";
  * status, delivery, return, channel, risk, tag, range/from/to, sort, dir, after|before), efrom/eto=YYYY-MM-DD
  * (dates scope, shop timezone, inclusive). Streams the header immediately, then one page of orders at a time.
  * Never cached. Without read_all_orders Shopify only returns the last 60 days.
+ * POST: the same, the query as a JSON body {"params": …} (lib/export-request.ts) — the dialog's "selected" export,
+ * whose ids (ticked on several pages) can be too many for a URL.
  */
 
 export const maxDuration = 300;
+
+type Ctx = RouteContext<"/[lang]/s/[store]/orders/export">;
 
 function text(body: string, status: number): Response {
   return new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
-export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store]/orders/export">) {
+export function GET(req: NextRequest, ctx: Ctx) {
+  return exportCsv(req, ctx, async () => req.nextUrl.searchParams);
+}
+
+export function POST(req: NextRequest, ctx: Ctx) {
+  return exportCsv(req, ctx, () => postedExportParams(req));
+}
+
+async function exportCsv(req: NextRequest, ctx: Ctx, readParams: () => Promise<URLSearchParams | Response>) {
   await io(); // the clock reads below are per request
   const started = Date.now();
   // Re-verify the session: proxy.ts is only an optimistic gate.
@@ -35,7 +48,9 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store]
   if (!status.ok) return text(`Store is not ready (${status.code}).`, 409);
   const timeZone = status.shop.ianaTimezone || "UTC";
 
-  const parsed = parseOrdersExportParams(req.nextUrl.searchParams, { timeZone, now: new Date(started) });
+  const params = await readParams();
+  if (params instanceof Response) return params;
+  const parsed = parseOrdersExportParams(params, { timeZone, now: new Date(started) });
   if (!parsed.ok) return text(parsed.message, 400);
   const { request, span } = parsed;
   const fileName = ordersExportFileName(store, span, request.scope, request.today);

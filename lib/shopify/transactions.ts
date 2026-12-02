@@ -321,25 +321,29 @@ export async function fetchTxnPage(gql: Gql, req: PageRequest): Promise<{ ok: tr
   return { ok: true, data: { rows: acc.balanceTransactions.nodes.map(toBaseTxn), pageInfo: acc.balanceTransactions.pageInfo } };
 }
 
+/** Ids per nodes(ids:) call (Shopify's maximum; checked on a real store: 250 balance transactions cost 3). */
+const NODES_PER_CALL = 250;
+
 /**
- * Balance transactions by numeric id, in the order of `ids` (the order they were ticked on the page, i.e. the page's
- * own order). An id Shopify doesn't return (another store's, a typo) is left out, not an error. ≤ 250 ids.
+ * Balance transactions by numeric id, in the order of `ids` (the export then sorts them like the list). An id Shopify
+ * doesn't return (another store's, a typo) is left out, not an error. Read NODES_PER_CALL at a time.
  */
 export async function fetchTxnsByIds(gql: Gql, ids: readonly string[]): Promise<{ ok: true; data: BaseTxn[] } | { ok: false; error: TxnError }> {
-  if (!ids.length) return { ok: true, data: [] };
-  const { data, errors } = await gql<{ nodes: (RawTxn | Record<string, never> | null)[] | null }>(TXN_NODES_QUERY, {
-    ids: ids.map((id) => `gid://shopify/ShopifyPaymentsBalanceTransaction/${id}`),
-  });
-  if (!data?.nodes) {
-    const e = errors[0];
-    if (e && (e.extensions?.code === "ACCESS_DENIED" || /access denied/i.test(e.message))) return { ok: false, error: { code: "access_denied", message: e.message } };
-    return { ok: false, error: { code: "graphql_error", message: e?.message ?? "Shopify returned no transactions." } };
-  }
   const found = new Map<string, BaseTxn>();
-  for (const n of data.nodes) {
-    if (n && "id" in n && typeof n.id === "string") {
-      const row = toBaseTxn(n as RawTxn);
-      found.set(row.id, row);
+  for (let i = 0; i < ids.length; i += NODES_PER_CALL) {
+    const { data, errors } = await gql<{ nodes: (RawTxn | Record<string, never> | null)[] | null }>(TXN_NODES_QUERY, {
+      ids: ids.slice(i, i + NODES_PER_CALL).map((id) => `gid://shopify/ShopifyPaymentsBalanceTransaction/${id}`),
+    });
+    if (!data?.nodes) {
+      const e = errors[0];
+      if (e && (e.extensions?.code === "ACCESS_DENIED" || /access denied/i.test(e.message))) return { ok: false, error: { code: "access_denied", message: e.message } };
+      return { ok: false, error: { code: "graphql_error", message: e?.message ?? "Shopify returned no transactions." } };
+    }
+    for (const n of data.nodes) {
+      if (n && "id" in n && typeof n.id === "string") {
+        const row = toBaseTxn(n as RawTxn);
+        found.set(row.id, row);
+      }
     }
   }
   return { ok: true, data: ids.flatMap((id) => found.get(id) ?? []) };

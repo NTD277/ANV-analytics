@@ -103,6 +103,7 @@ export function exportLabels(lang: Locale): ExportLabels {
     scopeAll: t.scopeAll,
     scopeSelected: t.scopeSelected,
     scopeSelectedOne: t.scopeSelectedOne,
+    scopeSelectedMax: t.scopeSelectedMax,
     scopeSearch: t.scopeSearch,
     scopeSearchMore: t.scopeSearchMore,
     scopeSearchNone: t.scopeSearchNone,

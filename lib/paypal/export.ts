@@ -37,7 +37,8 @@ import { fetchPaypalTransactions, type PaypalActivity, type PaypalTxn } from "./
  *   all     = every event in the selected dates
  *   search  = the selected dates, only the filtered events
  *   dates   = picked dates (efrom/eto), every event
- *   selected = the rows ticked on the page (ids=<transaction ids>): picked out of the page's dates, from its cache
+ *   selected = the rows ticked on the list, on one or more of its pages (ids=<transaction ids>): picked out of the
+ *              page's dates, from its cache, in the list's order
  * Everything else reads PayPal fresh (not the page's 15-minute cache).
  */
 
@@ -87,7 +88,8 @@ export type PaypalExportRequest = {
 
 /**
  * The page's rows of a "current" or "selected" export, out of its (cached) read of the date range: the table page
- * on screen (event filter + ?page), or the ticked transactions wherever they are in the range (in its order).
+ * on screen (event filter + ?page), or the ticked transactions wherever they are in the range — on any of the
+ * table's pages — in its order.
  */
 export function pageRowsOf(rows: PaypalTxn[], req: Pick<PaypalExportRequest, "scope" | "events" | "page" | "ids">): PaypalTxn[] {
   if (req.scope === "selected") {

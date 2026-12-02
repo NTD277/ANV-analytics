@@ -1,4 +1,5 @@
 import { io } from "next/cache";
+import { MAX_EXPORT_PARAMS } from "@/lib/export-limits";
 import type { NextRequest } from "next/server";
 import { isSameOriginJson } from "@/lib/auth/same-origin";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
@@ -92,7 +93,7 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store
   const { store, status, setup } = loaded;
 
   const body = (await req.json().catch(() => null)) as { params?: unknown; tab?: unknown } | null;
-  const params = new URLSearchParams(typeof body?.params === "string" ? body.params.slice(0, 16_384) : "");
+  const params = new URLSearchParams(typeof body?.params === "string" ? body.params.slice(0, MAX_EXPORT_PARAMS) : "");
   const timeZone = status.shop.ianaTimezone || "UTC";
   const parsed = parseExportParams(params, { timeZone, now: new Date(started), pageSize: TXN_PAGE_SIZE });
   if (!parsed.ok) return fail("bad_request", parsed.message, 400);

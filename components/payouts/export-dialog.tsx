@@ -6,6 +6,7 @@ import { useSelection, useSelectionAction, type SelectionSnapshot } from "@/comp
 import { useUrlState } from "@/components/client/url-state";
 import { IconX } from "@/components/ui/icons";
 import { Banner, Button } from "@/components/ui/primitives";
+import { MAX_SELECTED_IDS } from "@/lib/export-limits";
 import { fmt } from "@/lib/i18n/config";
 
 /**
@@ -14,7 +15,8 @@ import { fmt } from "@/lib/i18n/config";
  * and errors, then saves it with a temporary object URL.
  * The scope picker and the modal shell are shared with "Export to Sheets" (sheet-export-dialog.tsx).
  * On a page with row checkboxes (components/client/selection.tsx) the dialog also offers "Selected: N" — and opens on
- * it while rows are ticked — and is a button of the selection bar.
+ * it while 1…MAX_SELECTED_IDS rows are ticked (above that it is disabled, with the limit) — and is a button of the
+ * selection bar.
  */
 
 export type ExportLabels = Record<
@@ -26,6 +28,7 @@ export type ExportLabels = Record<
   | "scopeAll"
   | "scopeSelected"
   | "scopeSelectedOne"
+  | "scopeSelectedMax"
   | "scopeSearch"
   | "scopeSearchMore"
   | "scopeSearchNone"
@@ -49,7 +52,7 @@ export type ExportLabels = Record<
   string
 >;
 
-/** "selected" = the rows ticked on the page (sent as `ids`). */
+/** "selected" = the rows ticked on the list, on one or more of its pages (sent as `ids`). */
 export type ExportScope = "current" | "all" | "search" | "dates" | "selected";
 
 /**
@@ -87,7 +90,7 @@ export function exportParams(
   range: CalendarRangeValue,
   pageSearch: string,
   filterKeys: readonly string[] = TXN_FILTER_KEYS,
-  /** The ticked rows ("selected" scope), in the page's order. */
+  /** The ticked rows ("selected" scope). */
   ids: readonly string[] = [],
 ): URLSearchParams {
   const page = new URLSearchParams(pageSearch);
@@ -110,7 +113,8 @@ export function exportParams(
 
 /**
  * Scope + date span state of one dialog. `selectable`: the page has row checkboxes, so the dialog offers
- * "Selected: N" (N = the rows ticked when it opened; unavailable with none).
+ * "Selected: N" (N = the rows ticked when it opened, on every page of the list; unavailable with none or more than
+ * MAX_SELECTED_IDS).
  */
 export function useExportScope(filtersActive: boolean, month: string | null, selectable = false) {
   const [scope, setScopeState] = useState<ExportScope>(month ? "search" : "current");
@@ -141,7 +145,7 @@ export function useExportScope(filtersActive: boolean, month: string | null, sel
       if (picked?.allMatching) {
         auto.current = true;
         setScopeState(filtersActive ? "search" : "all");
-      } else if (picked?.ids.length) {
+      } else if (picked?.ids.length && picked.ids.length <= MAX_SELECTED_IDS) {
         auto.current = true;
         setScopeState("selected");
       } else if (month) {
@@ -153,6 +157,8 @@ export function useExportScope(filtersActive: boolean, month: string | null, sel
       }
     },
     missingDates: scope === "dates" && !range.from,
+    /** "Selected: N" can be exported (something is ticked, and not too much). */
+    selectedOk: selected.length > 0 && selected.length <= MAX_SELECTED_IDS,
   };
 }
 
@@ -216,10 +222,13 @@ export function ScopeFieldset({
             name={name}
             className={RADIO}
             checked={scope === "selected"}
-            disabled={!state.selected.length}
+            disabled={!state.selectedOk}
             onChange={() => setScope("selected")}
           />
-          {fmt(state.selected.length === 1 ? t.scopeSelectedOne : t.scopeSelected, { count: nf.format(state.selected.length) })}
+          {fmt(state.selected.length > MAX_SELECTED_IDS ? t.scopeSelectedMax : state.selected.length === 1 ? t.scopeSelectedOne : t.scopeSelected, {
+            count: nf.format(state.selected.length),
+            max: nf.format(MAX_SELECTED_IDS),
+          })}
         </label>
       ) : null}
       <label className={OPTION}>
@@ -370,7 +379,17 @@ export function ExportDialog({
     abort.current = ac;
     setStatus({ kind: "running", rows: 0 });
     try {
-      const res = await fetch(`${exportUrl}?${params}`, { signal: ac.signal, cache: "no-store" });
+      const res =
+        scope.scope === "selected"
+          ? // the ticked rows' ids (several pages of them) can be too long for a URL: the same params as a JSON body
+            await fetch(exportUrl, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ params: params.toString() }),
+              signal: ac.signal,
+              cache: "no-store",
+            })
+          : await fetch(`${exportUrl}?${params}`, { signal: ac.signal, cache: "no-store" });
       const type = res.headers.get("content-type") ?? "";
       // An expired session is redirected to the login page by the proxy (fetch follows it) or rejected with 401.
       if (res.status === 401 || res.redirected) throw new DialogError(t.exportUnauthorized);

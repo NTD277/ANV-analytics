@@ -1,6 +1,7 @@
 import { io } from "next/cache";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE, SUPERADMIN_COOKIE, verifySessionToken, verifySuperadminToken } from "@/lib/auth/session";
+import { postedExportParams } from "@/lib/export-request";
 import { isLocale } from "@/lib/i18n/config";
 import { loadPaypalAccount } from "@/lib/paypal/account";
 import { paypalAccountCsvChunks, paypalAccountExportFileName, readPaypalAccountExport, type PaypalAccountRow } from "@/lib/paypal/account-export";
@@ -15,15 +16,27 @@ import { getStore } from "@/lib/stores/repository";
  * Query: scope=current|all|search|dates|selected (+ ids=<the ticked rows' ids>), format=excel|plain, the page's params (range/from/to, event, page),
  * efrom/eto=YYYY-MM-DD (dates scope, inclusive). PayPal is read completely before the response starts, so a PayPal
  * error is a real HTTP error rather than a cut-off file. Never cached.
+ * POST: the same, the query as a JSON body {"params": …} (lib/export-request.ts) — the dialog's "selected" export,
+ * whose ids (ticked on several pages) can be too many for a URL.
  */
 
 export const maxDuration = 300;
+
+type Ctx = RouteContext<"/[lang]/s/[store]/paypal/account/export">;
 
 function text(body: string, status: number): Response {
   return new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
-export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store]/paypal/account/export">) {
+export function GET(req: NextRequest, ctx: Ctx) {
+  return exportCsv(req, ctx, async () => req.nextUrl.searchParams);
+}
+
+export function POST(req: NextRequest, ctx: Ctx) {
+  return exportCsv(req, ctx, () => postedExportParams(req));
+}
+
+async function exportCsv(req: NextRequest, ctx: Ctx, readParams: () => Promise<URLSearchParams | Response>) {
   await io(); // the clock reads below are per request
   const started = Date.now();
   // Re-verify the session: proxy.ts is only an optimistic gate.
@@ -40,7 +53,9 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store]
   const account = await loadPaypalAccount(config);
   if (!account) return text("PayPal is not configured for this store.", 409);
 
-  const parsed = parsePaypalExportParams(req.nextUrl.searchParams, { timeZone: account.timeZone, now: new Date(started) });
+  const params = await readParams();
+  if (params instanceof Response) return params;
+  const parsed = parsePaypalExportParams(params, { timeZone: account.timeZone, now: new Date(started) });
   if (!parsed.ok) return text(parsed.message, 400);
   const { request, span } = parsed;
 
