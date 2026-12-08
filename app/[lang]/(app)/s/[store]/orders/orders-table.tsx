@@ -3,13 +3,13 @@ import { ClearFilters } from "@/components/client/filters";
 import { RowCheckbox, SelectAllControl, SelectAllTh, SelectionRows } from "@/components/client/selection";
 import { selectRowLabel, tickedRowClass } from "@/components/selection-labels";
 import { listQueryString, orderHref } from "@/components/orders/back-link";
-import { formatOrderDate } from "@/components/orders/format";
+import { dueParts, formatOrderDate } from "@/components/orders/format";
 import { OrdersPagination } from "@/components/orders/pagination";
 import { channelLabel, DisputeBadge, enumLabel, FulfillmentBadge, PaymentBadge, ReturnBadge } from "@/components/orders/status";
-import { DataError } from "@/components/store-gate";
+import { DataError, RetryFailed } from "@/components/store-gate";
 import { BadCursor } from "@/components/ui/bad-cursor";
-import { cursorPageHrefs, hrefWith } from "@/components/ui/nav";
-import { Badge, cx, EmptyState, rowClass, Skeleton, SkeletonTable, stretchedLink, Table, Td, Th } from "@/components/ui/primitives";
+import { cursorPageHrefs, hrefWith, numberPageHrefs } from "@/components/ui/nav";
+import { Badge, Banner, cx, EmptyState, rowClass, Skeleton, SkeletonTable, stretchedLink, Table, Td, Th } from "@/components/ui/primitives";
 import { diffDays, todayInZone } from "@/lib/date-range";
 import { formatMoney, formatNumber } from "@/lib/format";
 import { fmt, type Locale } from "@/lib/i18n/config";
@@ -76,7 +76,8 @@ export async function OrdersTable({
   today: string;
   base: string;
   searchParams: SearchParams;
-  args: ListOrdersArgs;
+  /** The page's cursor + customer flag (the search and sort went into `list`; a number-paged list has no cursor). */
+  args: Pick<ListOrdersArgs, "after" | "before" | "withCustomer">;
   filtered: boolean;
   /** Shopify-style row checkboxes (inside a SelectionProvider: the page's exports act on the ticked orders). */
   selectable?: boolean;
@@ -84,17 +85,23 @@ export async function OrdersTable({
   const t = ordersMessages[lang];
   const c = common[lang];
   const path = `${base}/orders`;
-  const paged = Boolean(args.after || args.before);
+  const cursorPaged = Boolean(args.after || args.before);
 
   const res = await list;
   if (!res.ok) {
     // a hand-edited or truncated ?after= / ?before= link: say so in words and offer page 1, not Shopify's raw text
-    if (paged && /cursor/i.test(res.error.message)) return <BadCursor href={hrefWith(path, searchParams, { after: null, before: null })} t={t} />;
+    if (cursorPaged && /cursor/i.test(res.error.message)) return <BadCursor href={hrefWith(path, searchParams, { after: null, before: null })} t={t} />;
     return <DataError error={res.error} lang={lang} storeId={storeId} />;
   }
   const page = res.data;
+  // paged by number (the due sort: `?p=`) or by cursor
+  const offset = page.offsetPage ?? null;
+  const paged = offset != null ? offset > 1 : cursorPaged;
   const flags = disputes ? await within(disputes, DISPUTE_FLAGS_WAIT_MS) : null;
   const disputeOf = (o: OrderRow): OpenDisputeStatus | undefined => (flags?.ok ? flags.data.byOrder[o.id] : undefined);
+  // the response deadline of a dispute that needs a response (known with the disputes scope)
+  const dueOf = (o: OrderRow): string | undefined => (flags?.ok && disputeOf(o) === "NEEDS_RESPONSE" ? flags.data.dueBy?.[o.id] : undefined);
+  const due = (o: OrderRow) => <DueChip iso={dueOf(o)} timeZone={timeZone} today={today} lang={lang} t={t} />;
 
   if (!page.orders.length && !paged) {
     return filtered ? (
@@ -112,12 +119,15 @@ export async function OrdersTable({
   const hasPrev = page.pageInfo.hasPreviousPage || Boolean(args.after);
   const hasNext = page.pageInfo.hasNextPage || Boolean(args.before);
   // the links carry the page number (`p`): the footer says "51–100", and previous from page 2 is the plain list URL
-  const { prevHref, nextHref, page: pageNo } = cursorPageHrefs(path, searchParams, {
-    hasNextPage: hasNext,
-    hasPreviousPage: hasPrev,
-    startCursor: page.pageInfo.startCursor,
-    endCursor: page.pageInfo.endCursor,
-  });
+  const { prevHref, nextHref, page: pageNo } =
+    offset != null
+      ? numberPageHrefs(path, searchParams, offset, page.pageInfo.hasNextPage)
+      : cursorPageHrefs(path, searchParams, {
+          hasNextPage: hasNext,
+          hasPreviousPage: hasPrev,
+          startCursor: page.pageInfo.startCursor,
+          endCursor: page.pageInfo.endCursor,
+        });
   const customerHidden = !args.withCustomer || page.customerRedacted;
   const itemsLabel = (n: number) => (n === 1 ? t.itemsCountOne : fmt(t.itemsCount, { count: formatNumber(n, lang) }));
   const dateLabel = (o: OrderRow) => formatOrderDate(o.createdAt, timeZone, lang, today, t);
@@ -130,6 +140,14 @@ export async function OrdersTable({
 
   return (
     <>
+      {/* the due sort without due dates this time: say the order is newest first, with Try again (re-reads them) */}
+      {page.dueUnknown ? (
+        <div className="border-b border-line p-3">
+          <Banner tone="warning" title={t.dueSortUnknown}>
+            <RetryFailed error={{ code: "due_dates_unavailable" }} lang={lang} storeId={storeId} />
+          </Banner>
+        </div>
+      ) : null}
       <div className="@container">
         {selectable && page.orders.length ? <SelectionRows ids={page.orders.map((o) => o.id)} /> : null}
         {page.orders.length ? (
@@ -181,6 +199,7 @@ export async function OrdersTable({
                       <div className="mt-1.5 flex flex-wrap items-center gap-1">
                         <PaymentBadge status={o.financialStatus} t={t} />
                         <DisputeFlag status={disputeOf(o)} t={t} />
+                        {due(o)}
                         <FulfillmentBadge status={o.fulfillmentStatus} t={t} />
                         <AgeChip days={waiting(o)} t={t} lang={lang} />
                         <ReturnBadge status={o.returnStatus} t={t} />
@@ -257,6 +276,7 @@ export async function OrdersTable({
                       <span className="flex flex-col items-start gap-0.5">
                         <PaymentBadge status={o.financialStatus} t={t} />
                         <DisputeFlag status={disputeOf(o)} t={t} />
+                        {due(o)}
                       </span>
                     </Td>
                     <Td>
@@ -324,6 +344,21 @@ async function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
 
 function DisputeFlag({ status, t }: { status: OpenDisputeStatus | undefined; t: OrdersMessages }) {
   return status ? <DisputeBadge status={status} t={t} /> : null;
+}
+
+/**
+ * "Hạn 17 thg 12" under a dispute that needs a response: red from 2 days before (today, tomorrow, the day after),
+ * amber within the week, grey before. Screen readers get the whole deadline (date, time, days left).
+ */
+function DueChip({ iso, timeZone, today, lang, t }: { iso: string | undefined; timeZone: string; today: string; lang: Locale; t: OrdersMessages }) {
+  if (!iso) return null;
+  const d = dueParts(iso, timeZone, lang, today, t);
+  return (
+    <Badge tone={d.days <= 2 ? "critical" : d.days <= 6 ? "warning" : "neutral"}>
+      <span aria-hidden>{d.short}</span>
+      <span className="sr-only">{d.full}</span>
+    </Badge>
+  );
 }
 
 /** Fulfillment statuses of an order still waiting to ship (what the Unfulfilled tab lists; on hold included). */

@@ -108,6 +108,15 @@ export type SortField = keyof typeof SORT_FIELDS;
 export type SortDir = "asc" | "desc";
 export type OrderSortKey = (typeof SORT_FIELDS)[SortField];
 
+/**
+ * The list's own sort, not a Shopify sort key (the orders API can't sort by a dispute's due date): disputes by
+ * response due date (dueSortIds), soonest first by default. Offered — and the default — on the Disputes tab and
+ * whenever the response-due filter is on, when the store's due dates can be read (parseOrderFilters `dueSort`).
+ * Pages by number (`?p=`), not by cursor: see listOrdersByDue.
+ */
+export const DUE_SORT = "due";
+export type ListSort = SortField | typeof DUE_SORT;
+
 /** Natural first direction when a sort field is picked (dates/amounts newest/highest first). */
 export const SORT_DEFAULT_DIR: Record<SortField, SortDir> = {
   created_at: "desc",
@@ -120,6 +129,22 @@ export const SORT_DEFAULT_DIR: Record<SortField, SortDir> = {
   fulfillment: "asc",
   destination: "asc",
 };
+
+/**
+ * The response-due filter (`due`): disputes that still need a response, by the shop-local day their evidence is due
+ * (ShopifyPaymentsDispute.evidenceDueBy: the "challenged automatically on …" date of the admin's banner). Presets are
+ * days from today, inclusive: [first, last] offsets.
+ */
+export const DUE_PRESETS = {
+  today: [0, 0],
+  tomorrow: [1, 1],
+  next_3_days: [0, 2],
+  next_7_days: [0, 6],
+  next_14_days: [0, 13],
+} as const satisfies Record<string, readonly [number, number]>;
+export type DuePreset = keyof typeof DUE_PRESETS;
+/** `?due=<preset>` or `?due=custom&due_from=YYYY-MM-DD&due_to=YYYY-MM-DD` (shop-local days, inclusive). */
+export type DueParams = { due: DuePreset } | { due: "custom"; from: string; to: string };
 
 /** Every URL key the orders list understands (used by "Clear all" and the detail page's back link). */
 export const ORDER_FILTER_PARAMS = [
@@ -135,6 +160,9 @@ export const ORDER_FILTER_PARAMS = [
   "range",
   "from",
   "to",
+  "due",
+  "due_from",
+  "due_to",
 ] as const;
 /** `p` = the page number that travels with the cursor (components/ui/nav.tsx PAGE_INDEX_PARAM). */
 export const ORDER_LIST_PARAMS = [...ORDER_FILTER_PARAMS, "view", "sort", "dir", "after", "before", "p"] as const;
@@ -152,7 +180,10 @@ export type OrderFilters = {
   tags: string[];
   /** Raw (validated) date params, or null for "All time". Resolve with resolveRange in the shop timezone. */
   range: RangeParams | null;
-  sort: SortField;
+  /** Response-due filter, or null. Resolve with resolveDue, then dueOrderIds → buildOrdersSearchQuery's `dueIds`. */
+  due: DueParams | null;
+  /** A Shopify sort, or DUE_SORT (only where parseOrderFilters allowed it). */
+  sort: ListSort;
   dir: SortDir;
   after: string | null;
   before: string | null;
@@ -177,13 +208,15 @@ function pick(v: string | string[] | undefined, allowed: readonly string[]): str
   return allowed.filter((a) => set.has(a));
 }
 
-/** Whitelist + normalize the orders list URL (bounded cache keys, no raw input reaches Shopify unescaped). */
-export function parseOrderFilters(sp: SearchParams): OrderFilters {
-  const view = first(sp.view);
-  const sort = first(sp.sort);
-  const sortField: SortField = sort && sort in SORT_FIELDS ? (sort as SortField) : "created_at";
-  const dirRaw = first(sp.dir);
-  const dir: SortDir = dirRaw === "asc" || dirRaw === "desc" ? dirRaw : SORT_DEFAULT_DIR[sortField];
+/**
+ * Whitelist + normalize the orders list URL (bounded cache keys, no raw input reaches Shopify unescaped).
+ * `dueSort`: the store's dispute due dates can be read (DISPUTES_SCOPE). Then on the Disputes tab, or with the
+ * response-due filter on, DUE_SORT is allowed and is the sort when the URL names none (soonest first); anywhere else
+ * `sort=due` falls back to the default.
+ */
+export function parseOrderFilters(sp: SearchParams, { dueSort = false }: { dueSort?: boolean } = {}): OrderFilters {
+  const viewRaw = first(sp.view);
+  const view: OrderView = viewRaw && (ORDER_VIEWS as readonly string[]).includes(viewRaw) ? (viewRaw as OrderView) : "all";
 
   const range = first(sp.range);
   const from = first(sp.from);
@@ -203,8 +236,26 @@ export function parseOrderFilters(sp: SearchParams): OrderFilters {
   const after = first(sp.after);
   const before = first(sp.before);
 
+  const dueRaw = first(sp.due);
+  const dueFrom = first(sp.due_from);
+  const dueTo = first(sp.due_to) ?? dueFrom; // one day: due_to may be left out
+  let due: DueParams | null = null;
+  if (dueRaw === "custom" && isValidYmd(dueFrom) && isValidYmd(dueTo))
+    due = dueFrom <= dueTo ? { due: "custom", from: dueFrom, to: dueTo } : { due: "custom", from: dueTo, to: dueFrom };
+  else if (dueRaw && Object.hasOwn(DUE_PRESETS, dueRaw)) due = { due: dueRaw as DuePreset };
+
+  const byDue = dueSort && (view === "disputes" || due != null);
+  const sort = first(sp.sort);
+  const sortField: ListSort =
+    sort && Object.hasOwn(SORT_FIELDS, sort) ? (sort as SortField) : byDue && (!sort || sort === DUE_SORT) ? DUE_SORT : "created_at";
+  const dirRaw = first(sp.dir);
+  // a `dir` that came with a due sort not allowed here (the Disputes tab's ?sort=due&dir=asc carried to All) belongs to
+  // that sort: the fallback takes its own default, not "oldest first"
+  const ownDir = (dirRaw === "asc" || dirRaw === "desc") && !(sort === DUE_SORT && sortField !== DUE_SORT) ? dirRaw : null;
+  const dir: SortDir = ownDir ?? (sortField === DUE_SORT ? "asc" : SORT_DEFAULT_DIR[sortField]);
+
   return {
-    view: view && (ORDER_VIEWS as readonly string[]).includes(view) ? (view as OrderView) : "all",
+    view,
     q: (first(sp.q) ?? "").trim().replace(/\s+/g, " ").slice(0, MAX_Q),
     payment: pick(sp.payment, PAYMENT_FILTERS),
     fulfillment: pick(sp.fulfillment, Object.keys(FULFILLMENT_FILTERS)),
@@ -215,6 +266,7 @@ export function parseOrderFilters(sp: SearchParams): OrderFilters {
     risk: pick(sp.risk, RISK_FILTERS),
     tags,
     range: rangeParams,
+    due,
     sort: sortField,
     dir,
     // `after` wins when both are present; cursors are opaque base64-ish strings.
@@ -235,8 +287,30 @@ export function hasActiveFilters(f: OrderFilters): boolean {
       f.channel.length ||
       f.risk.length ||
       f.tags.length ||
-      f.range,
+      f.range ||
+      f.due,
   );
+}
+
+/** The shop-local days ("YYYY-MM-DD", inclusive) a due filter covers when the shop's date is `today`. */
+export function resolveDue(due: DueParams, today: string): { from: string; to: string } {
+  if (due.due === "custom") return { from: due.from, to: due.to };
+  const [a, b] = DUE_PRESETS[due.due];
+  return { from: addDays(today, a), to: addDays(today, b) };
+}
+
+/**
+ * The orders whose evidence is due on one of `days` (the shop-local day of `dueBy`, like the admin's banner shows it),
+ * sorted (stable search strings, so stable cache keys). `dueBy` = OpenDisputes.dueBy.
+ */
+export function dueOrderIds(dueBy: Record<string, string>, days: { from: string; to: string }, timeZone: string): string[] {
+  return Object.entries(dueBy)
+    .filter(([, iso]) => {
+      const day = todayInZone(timeZone, new Date(iso));
+      return day >= days.from && day <= days.to;
+    })
+    .map(([id]) => id)
+    .sort();
 }
 
 /* ------------------------------------------------------------------ search string (pure) */
@@ -335,12 +409,37 @@ export function freeTextTerms(q: string): string[] {
 export type SearchDateBounds = { searchFrom: string; searchToExclusive: string };
 
 /**
+ * Most orders one `(id:A OR id:B …)` group may name. Verified exact on SOL with 500 ids alone (2026-12-01) and with
+ * 300 ids AND-ed with the Disputes view (2026-12-07). The due filter matches disputes waiting for a response — a few
+ * dozen per store — so it never gets near this.
+ */
+export const MAX_ID_GROUP = 500;
+/** A valid search no order matches (Shopify ids are far above 1): what a due filter with nothing due sends. */
+const NO_ORDER = "id:1";
+
+/**
+ * Order ids → one search term matching exactly those orders, AND-able with the others (the parentheses matter:
+ * verified 2026-12-07, `chargeback_status:… (id:A OR id:B)` returns only A/B that are disputed). No ids → NO_ORDER.
+ */
+export function orderIdGroup(ids: readonly string[]): string {
+  const valid = ids.filter((id) => /^\d{1,20}$/.test(id)).slice(0, MAX_ID_GROUP);
+  return valid.length ? `(${valid.map((id) => `id:${id}`).join(" OR ")})` : NO_ORDER;
+}
+
+/**
  * Normalized filters → Shopify `query` string. Pure and deterministic (same filters → same string).
  * `dates` are the shop-timezone day bounds from resolveRange (ISO with offset), or null for all time.
+ * `dueIds` are the orders the due filter matches (dueOrderIds); with `f.due` set and no ids given, nothing matches —
+ * a filter the caller didn't resolve must not widen the list to every order.
  */
-export function buildOrdersSearchQuery(f: Omit<OrderFilters, "sort" | "dir" | "after" | "before" | "range">, dates: SearchDateBounds | null): string {
+export function buildOrdersSearchQuery(
+  f: Omit<OrderFilters, "sort" | "dir" | "after" | "before" | "range">,
+  dates: SearchDateBounds | null,
+  dueIds: readonly string[] | null = null,
+): string {
   const terms: string[] = [];
   if (VIEW_QUERIES[f.view]) terms.push(VIEW_QUERIES[f.view]);
+  if (f.due) terms.push(orderIdGroup(dueIds ?? []));
   if (f.status.length) terms.push(`status:${f.status.map((s) => STATUS_FILTERS[s as keyof typeof STATUS_FILTERS]).join(",")}`);
   if (f.payment.length) terms.push(`financial_status:${f.payment.join(",")}`);
   if (f.fulfillment.length)
@@ -391,6 +490,10 @@ export type OrdersPage = {
   customerRedacted: boolean;
   /** When this cache entry was filled (ISO): the header's "Cập nhật 3 phút trước" next to Refresh. */
   fetchedAt: string;
+  /** Set when the list pages by number (`?p=`, the due sort) instead of by cursor: this page's number. */
+  offsetPage?: number;
+  /** The due sort couldn't read the due dates this time: the rows are newest first instead (the page says so). */
+  dueUnknown?: boolean;
 };
 
 export type OrderCount = { count: number; precision: "EXACT" | "AT_LEAST" };
@@ -530,6 +633,121 @@ export async function listOrders(storeId: string, args: ListOrdersArgs): Promise
   return settle(result, "shopifyLive");
 }
 
+/* ------------------------------------------------------------------ due sort (the list orders itself) */
+
+/** Numeric id strings, newest (largest) first: Shopify order ids grow with creation, so ≈ newest order first. */
+const byIdDesc = (a: string, b: string) => b.length - a.length || (b < a ? -1 : b > a ? 1 : 0);
+
+/**
+ * Order ids in DUE_SORT order: the orders with a due date (OpenDisputes.dueBy: disputes that need a response) by that
+ * date — soonest first for "asc", latest first for "desc" — then the ones without (under review: already answered, or
+ * due date unknown), in both directions. Ties and the rest: newest order first. Duplicates dropped. Pure, so the
+ * list, its page links and the exports agree.
+ */
+export function dueSortIds(ids: readonly string[], dueBy: Record<string, string> | null, dir: SortDir): string[] {
+  const at = new Map<string, number>();
+  for (const id of ids) {
+    const t = dueBy?.[id] ? Date.parse(dueBy[id]) : NaN;
+    if (Number.isFinite(t)) at.set(id, t);
+  }
+  return [...new Set(ids)].sort((a, b) => {
+    const x = at.get(a);
+    const y = at.get(b);
+    if (x == null || y == null) return x == null && y == null ? byIdDesc(a, b) : x == null ? 1 : -1;
+    return (dir === "asc" ? x - y : y - x) || byIdDesc(a, b);
+  });
+}
+
+/** The due sort's ceiling: matching orders read per list (4 × 250). Disputed orders are a few dozen per store. */
+const ORDER_IDS_PAGE = 250;
+const ORDER_IDS_PAGES = 4;
+
+const ORDER_IDS_QUERY = /* GraphQL */ `
+  query OrderIds($first: Int!, $after: String, $query: String) {
+    orders(first: $first, after: $after, query: $query, sortKey: ID, reverse: true) {
+      pageInfo { hasNextPage endCursor }
+      nodes { legacyResourceId }
+    }
+  }
+`;
+
+type OrderIdsPage = { orders: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { legacyResourceId: string | number }[] } };
+
+/**
+ * The ids of every order the search matches (newest first), for a list the app sorts itself (the due sort): at most
+ * ORDER_IDS_PAGES × ORDER_IDS_PAGE, `more` when there were more. Cached briefly like the list; Refresh expires it.
+ */
+export async function listOrderIds(storeId: string, query: string): Promise<DataResult<{ ids: string[]; more: boolean }>> {
+  "use cache";
+  cacheTag(`store:${storeId}`, `orders:${storeId}`);
+  let result: DataResult<{ ids: string[]; more: boolean }>;
+  try {
+    const ids: string[] = [];
+    let after: string | null = null;
+    let more = false;
+    for (let page = 0; page < ORDER_IDS_PAGES; page++) {
+      const variables: Record<string, unknown> = { first: ORDER_IDS_PAGE, after, query: query || null };
+      const res: { data: OrderIdsPage } = await adminGraphql<OrderIdsPage>(storeId, ORDER_IDS_QUERY, variables);
+      ids.push(...res.data.orders.nodes.map((n) => String(n.legacyResourceId)));
+      const next: string | null = res.data.orders.pageInfo.hasNextPage ? res.data.orders.pageInfo.endCursor : null;
+      if (!next) break;
+      if (page === ORDER_IDS_PAGES - 1) more = true;
+      after = next;
+    }
+    result = { ok: true, data: { ids, more } };
+  } catch (e) {
+    result = { ok: false, error: toDataError(e) };
+  }
+  return settle(result, "shopifyLive");
+}
+
+/** The page number of a list paged by number (`?p=`, the due sort): a whole number 1–100,000, else 1. List and export. */
+export function listPageNumber(raw: string | string[] | null | undefined): number {
+  const n = Number(Array.isArray(raw) ? raw[0] : raw);
+  return Number.isInteger(n) && n >= 1 && n <= 100_000 ? n : 1;
+}
+
+/** The orders a list paged by number has, from its ids (listOrderIds): exact, or a lower bound past the ceiling. */
+export function idsCount(all: DataResult<{ ids: string[]; more: boolean }>): DataResult<OrderCount> {
+  return all.ok ? { ok: true, data: { count: new Set(all.data.ids).size, precision: all.data.more ? "AT_LEAST" : "EXACT" } } : all;
+}
+
+/**
+ * One page of the list in DUE_SORT order: every matching order's id (`all`, from listOrderIds — read alongside the due
+ * dates, not after them), sorted by its due date (dueSortIds), then that page's 50 rows read by id (listOrders) and put
+ * in that order. Pages by number: `page` is clamped to the last page, `offsetPage` says which one was served.
+ * `dueBy` null (the due dates couldn't be read this time) → newest first, flagged `dueUnknown` so the page says so.
+ */
+export async function listOrdersByDue(
+  storeId: string,
+  args: { dir: SortDir; page: number; withCustomer: boolean },
+  all: DataResult<{ ids: string[]; more: boolean }>,
+  dueBy: Record<string, string> | null,
+): Promise<DataResult<OrdersPage>> {
+  if (!all.ok) return all;
+  const ordered = dueSortIds(all.data.ids, dueBy, args.dir);
+  const pages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
+  const page = Math.min(Math.max(1, Math.floor(args.page) || 1), pages);
+  const slice = ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const pageInfo = { hasNextPage: page < pages, hasPreviousPage: page > 1, startCursor: null, endCursor: null };
+  const flags = { offsetPage: page, ...(dueBy ? {} : { dueUnknown: true }) };
+  if (!slice.length) {
+    return { ok: true, data: { orders: [], pageInfo, customerRedacted: false, fetchedAt: new Date().toISOString(), ...flags } };
+  }
+  const rows = await listOrders(storeId, {
+    query: orderIdGroup(slice),
+    sort: "created_at",
+    dir: "desc",
+    after: null,
+    before: null,
+    withCustomer: args.withCustomer,
+  });
+  if (!rows.ok) return rows;
+  const pos = new Map(slice.map((id, i) => [id, i]));
+  const orders = [...rows.data.orders].sort((a, b) => (pos.get(a.id) ?? slice.length) - (pos.get(b.id) ?? slice.length));
+  return { ok: true, data: { ...rows.data, orders, pageInfo, ...flags } };
+}
+
 /* ------------------------------------------------------------------ count */
 
 const ORDERS_COUNT_QUERY = /* GraphQL */ `
@@ -580,14 +798,26 @@ export type OpenDisputeStatus = "NEEDS_RESPONSE" | "UNDER_REVIEW";
 /** Scope that unlocks `Order.disputes` (pass `hasScope(ctx.status.scopes, DISPUTES_SCOPE)` to getOrderDisputes). */
 export const DISPUTES_SCOPE = "read_shopify_payments_disputes";
 
-/** Open disputes read per status: a store has a handful (SOL 11, Halo 14), so 50 covers any real page. */
-const OPEN_DISPUTES_MAX = 50;
+/**
+ * Open disputes read per status by the search fallback (orders(first:) max). A store has a few dozen at most
+ * (2026-12-07: SOL 48 needing a response + 6 under review, Halo 11); requested cost ≈ 2 × 252, well under 1,000.
+ */
+const OPEN_DISPUTES_MAX = 250;
+/** The disputes API, per status: pages of 250 (requested cost 48 on SOL), at most 4 → 1,000 open disputes. */
+const DISPUTE_PAGE = 250;
+const DISPUTE_PAGES = 4;
 
 export type OpenDisputes = {
   /** Numeric order id → status of its open dispute (red badge while the store must answer, amber while the bank reviews). */
   byOrder: Record<string, OpenDisputeStatus>;
+  /**
+   * Numeric order id → when the evidence of its dispute that needs a response is due (ISO; the earliest when it has
+   * several): Shopify submits what it has then ("will be challenged automatically on …"). Orders under review only are
+   * not in it. Null when unknown — no read_shopify_payments_disputes, or that read failed and the search filled `byOrder`.
+   */
+  dueBy: Record<string, string> | null;
   count: number;
-  /** More than OPEN_DISPUTES_MAX of one status: `count` is a lower bound. */
+  /** More open disputes than were read: `count` is a lower bound. */
   more: boolean;
 };
 
@@ -601,36 +831,99 @@ const OPEN_DISPUTES_QUERY = /* GraphQL */ `
 type IdPage = { pageInfo: { hasNextPage: boolean }; nodes: { legacyResourceId: string | number }[] };
 
 /**
- * Every order of the store with an open dispute (needs response / under review), independent of the list's
- * filters — one small cached request shared by every list page: the "Tranh chấp" tab's count and the row badges.
- * A separate query on purpose, so it can never break the list; callers treat a failure as "no badges".
+ * One status of the Shopify Payments disputes (needs read_shopify_payments_disputes; write_ implies it). The disputes
+ * search takes ONE lowercase status: `status:needs_response,under_review` and `status:NEEDS_RESPONSE` match nothing,
+ * and `evidence_due_by` is not a search field (all verified 2026-12-07), so the due dates are filtered here.
  */
-export async function getOpenDisputes(storeId: string): Promise<DataResult<OpenDisputes>> {
+const DISPUTE_DEADLINES_QUERY = /* GraphQL */ `
+  query OpenDisputeDeadlines($first: Int!, $after: String, $query: String!) {
+    disputes(first: $first, after: $after, query: $query) {
+      pageInfo { hasNextPage endCursor }
+      nodes { evidenceDueBy order { legacyResourceId } }
+    }
+  }
+`;
+
+type DeadlinePage = {
+  disputes: {
+    pageInfo: { hasNextPage: boolean; endCursor: string | null };
+    nodes: { evidenceDueBy: string | null; order: { legacyResourceId: string | number } | null }[];
+  } | null;
+};
+
+/**
+ * Every order of the store with an open dispute (needs response / under review), independent of the list's
+ * filters — one small cached read shared by every list page: the "Tranh chấp" tab's count, the row badges, the
+ * rows' due dates and the response-due filter. A separate read on purpose, so it can never break the list; callers
+ * treat a failure as "no badges".
+ * `withDeadlines` (the store granted DISPUTES_SCOPE): the disputes API, which also gives each due date; if that read
+ * is refused or fails, the orders search (`chargeback_status:`, read_orders only) gives the statuses alone.
+ */
+export async function getOpenDisputes(storeId: string, withDeadlines = false): Promise<DataResult<OpenDisputes>> {
   "use cache";
   cacheTag(`store:${storeId}`, `orders:${storeId}`);
   let result: DataResult<OpenDisputes>;
   try {
-    const { data } = await adminGraphql<{ needsResponse: IdPage | null; underReview: IdPage | null }>(storeId, OPEN_DISPUTES_QUERY, {
-      first: OPEN_DISPUTES_MAX,
-      needsResponse: `chargeback_status:${DISPUTE_SEARCH.NEEDS_RESPONSE}`,
-      underReview: `chargeback_status:${DISPUTE_SEARCH.UNDER_REVIEW}`,
-    });
-    const byOrder: Record<string, OpenDisputeStatus> = {};
-    for (const n of data.underReview?.nodes ?? []) byOrder[String(n.legacyResourceId)] = "UNDER_REVIEW";
-    // needs response wins if an order somehow has both (it is the one the store must act on)
-    for (const n of data.needsResponse?.nodes ?? []) byOrder[String(n.legacyResourceId)] = "NEEDS_RESPONSE";
-    result = {
-      ok: true,
-      data: {
-        byOrder,
-        count: Object.keys(byOrder).length,
-        more: Boolean(data.needsResponse?.pageInfo.hasNextPage || data.underReview?.pageInfo.hasNextPage),
-      },
-    };
+    result = { ok: true, data: (withDeadlines ? await disputesWithDeadlines(storeId) : null) ?? (await disputesBySearchAll(storeId)) };
   } catch (e) {
     result = { ok: false, error: toDataError(e) };
   }
-  return settle(result, "shopifyLive");
+  // the search fallback after a failed due-date read is usable but lacks the due dates: cached briefly (like an
+  // error), so the rows' dates, the due filter and its exports come back soon instead of after the full minute
+  return settle(result, "shopifyLive", withDeadlines && result.ok && result.data.dueBy == null);
+}
+
+async function disputesBySearchAll(storeId: string): Promise<OpenDisputes> {
+  const { data } = await adminGraphql<{ needsResponse: IdPage | null; underReview: IdPage | null }>(storeId, OPEN_DISPUTES_QUERY, {
+    first: OPEN_DISPUTES_MAX,
+    needsResponse: `chargeback_status:${DISPUTE_SEARCH.NEEDS_RESPONSE}`,
+    underReview: `chargeback_status:${DISPUTE_SEARCH.UNDER_REVIEW}`,
+  });
+  const byOrder: Record<string, OpenDisputeStatus> = {};
+  for (const n of data.underReview?.nodes ?? []) byOrder[String(n.legacyResourceId)] = "UNDER_REVIEW";
+  // needs response wins if an order somehow has both (it is the one the store must act on)
+  for (const n of data.needsResponse?.nodes ?? []) byOrder[String(n.legacyResourceId)] = "NEEDS_RESPONSE";
+  return {
+    byOrder,
+    dueBy: null,
+    count: Object.keys(byOrder).length,
+    more: Boolean(data.needsResponse?.pageInfo.hasNextPage || data.underReview?.pageInfo.hasNextPage),
+  };
+}
+
+/** The disputes API's open disputes with their due dates, or null when it can't be read (the caller falls back). */
+async function disputesWithDeadlines(storeId: string): Promise<OpenDisputes | null> {
+  const status = async (query: string) => {
+    const nodes: NonNullable<DeadlinePage["disputes"]>["nodes"] = [];
+    let after: string | null = null;
+    for (let page = 0; page < DISPUTE_PAGES; page++) {
+      const variables: Record<string, unknown> = { first: DISPUTE_PAGE, after, query };
+      const res: { data: DeadlinePage; errors: GraphqlError[] } = await adminGraphql<DeadlinePage>(storeId, DISPUTE_DEADLINES_QUERY, variables);
+      const conn = res.data.disputes;
+      if (!conn || res.errors.length) return null; // denied (scope) or partial: don't trust it
+      nodes.push(...conn.nodes);
+      const next: string | null = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+      if (!next) return { nodes, more: false };
+      after = next;
+    }
+    return { nodes, more: true };
+  };
+  try {
+    const [needs, review] = await Promise.all([status(`status:${DISPUTE_SEARCH.NEEDS_RESPONSE}`), status(`status:${DISPUTE_SEARCH.UNDER_REVIEW}`)]);
+    if (!needs || !review) return null;
+    const byOrder: Record<string, OpenDisputeStatus> = {};
+    const dueBy: Record<string, string> = {};
+    for (const d of review.nodes) if (d.order) byOrder[String(d.order.legacyResourceId)] = "UNDER_REVIEW";
+    for (const d of needs.nodes) {
+      if (!d.order) continue;
+      const id = String(d.order.legacyResourceId);
+      byOrder[id] = "NEEDS_RESPONSE";
+      if (d.evidenceDueBy && (!dueBy[id] || Date.parse(d.evidenceDueBy) < Date.parse(dueBy[id]))) dueBy[id] = d.evidenceDueBy;
+    }
+    return { byOrder, dueBy, count: Object.keys(byOrder).length, more: needs.more || review.more };
+  } catch {
+    return null;
+  }
 }
 
 export type OrderDispute = {

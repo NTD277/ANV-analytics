@@ -1,7 +1,22 @@
 import "server-only";
 import { addDays, isValidYmd, resolveRange, todayInZone, zonedDayStartISO } from "@/lib/date-range";
 import type { GraphqlError } from "./client";
-import { buildOrdersSearchQuery, parseOrderFilters, SORT_FIELDS, type SortDir, type SortField } from "./orders";
+import {
+  buildOrdersSearchQuery,
+  DISPUTES_SCOPE,
+  DUE_SORT,
+  dueOrderIds,
+  dueSortIds,
+  getOpenDisputes,
+  listOrderIds,
+  listPageNumber,
+  orderIdGroup,
+  parseOrderFilters,
+  resolveDue,
+  SORT_FIELDS,
+  type ListSort,
+  type SortDir,
+} from "./orders";
 import type { Gql } from "./transactions";
 import { decimal2, ExportError, formatExportDateTime, parseSelectedIds, type ExportFormat, type ExportScope } from "./transactions-export";
 
@@ -123,9 +138,15 @@ export type OrdersExportRequest = {
   format: ExportFormat;
   /** The orders page's Shopify search query (view + filters + date range + search box). */
   query: string;
-  /** The page's sort (the "current" scope exports exactly that page, in its order). */
-  sort: SortField;
+  /** The page's sort (the "current" scope exports exactly that page, in its order). DUE_SORT comes with `order`. */
+  sort: ListSort;
   dir: SortDir;
+  /**
+   * The exact orders to export, in this order (the due sort, which Shopify can't do: the page's rows for "current",
+   * the ticked ones for "selected", put in due order by prepareOrdersExport). Read by id in chunks, each put back in
+   * this order; the scope's own plan is then not used.
+   */
+  order?: string[];
   after: string | null;
   before: string | null;
   /** Inclusive shop-local days of the "dates" scope (created_at). */
@@ -499,6 +520,14 @@ export function orderExportRows(o: RawOrder, lines: RawLine[], tz: string): Orde
 
 type Plan = { query: string; sortKey: string; reverse: boolean; size: number; after: string | null; before: string | null; single: boolean };
 
+/**
+ * Shopify's sort key for a list sort. DUE_SORT has none: its exports come with `order` (exportOrderRows); without
+ * one (shouldn't happen) newest first, which is how the due sort orders the orders without a due date.
+ */
+function shopifySort(sort: ListSort, dir: SortDir): { sortKey: string; reverse: boolean } {
+  return sort === DUE_SORT ? { sortKey: "ID", reverse: true } : { sortKey: SORT_FIELDS[sort], reverse: dir === "desc" };
+}
+
 /** The search + paging an export scope means. Bulk scopes go oldest first, like Shopify's file. */
 export function ordersExportPlan(req: OrdersExportRequest): Plan {
   const bulk = { sortKey: "CREATED_AT", reverse: false, size: EXPORT_PAGE_SIZE, after: null, before: null, single: false };
@@ -511,8 +540,7 @@ export function ordersExportPlan(req: OrdersExportRequest): Plan {
       if (!ids.length) throw new ExportError("bad_request", "No orders are selected.");
       return {
         query: ids.map((id) => `id:${id}`).join(" OR "),
-        sortKey: SORT_FIELDS[req.sort],
-        reverse: req.dir === "desc",
+        ...shopifySort(req.sort, req.dir),
         size: EXPORT_PAGE_SIZE,
         after: null,
         before: null,
@@ -522,8 +550,7 @@ export function ordersExportPlan(req: OrdersExportRequest): Plan {
     case "current":
       return {
         query: req.query,
-        sortKey: SORT_FIELDS[req.sort],
-        reverse: req.dir === "desc",
+        ...shopifySort(req.sort, req.dir),
         size: ORDERS_PAGE_SIZE,
         after: req.after,
         before: req.before,
@@ -578,6 +605,10 @@ async function allLines(gql: Gql, o: RawOrder): Promise<RawLine[]> {
  * The next page is fetched while the current one is turned into rows.
  */
 export async function* exportOrderRows(io: OrdersIO, req: OrdersExportRequest): AsyncGenerator<OrderExportRow[], void, undefined> {
+  if (req.order) {
+    yield* exportOrderedRows(io, req, req.order);
+    return;
+  }
   const plan = ordersExportPlan(req);
   const now = io.now ?? Date.now;
   type Page = Awaited<ReturnType<typeof fetchOrdersPage>>;
@@ -594,6 +625,32 @@ export async function* exportOrderRows(io: OrdersIO, req: OrdersExportRequest): 
     yield rows;
     if (io.deadline && fetching && now() > io.deadline) {
       throw new ExportError("too_large", `Export stopped after ${pages} pages: it is too large to finish in time.`);
+    }
+  }
+}
+
+/**
+ * Exactly the orders of `order`, in that order (the due sort): read by id, EXPORT_PAGE_SIZE at a time (an id group
+ * stays under MAX_ID_GROUP), each chunk put back in `order`'s order — so the chunks, in turn, keep the whole order.
+ * An id Shopify no longer returns is skipped.
+ */
+async function* exportOrderedRows(io: OrdersIO, req: OrdersExportRequest, order: readonly string[]): AsyncGenerator<OrderExportRow[], void, undefined> {
+  const now = io.now ?? Date.now;
+  for (let i = 0; i < order.length; i += EXPORT_PAGE_SIZE) {
+    const chunk = order.slice(i, i + EXPORT_PAGE_SIZE);
+    const page = await fetchOrdersPage(
+      io.gql,
+      { query: orderIdGroup(chunk), sortKey: "ID", reverse: false, size: chunk.length, after: null, before: null, single: true },
+      null,
+      null,
+    );
+    const pos = new Map(chunk.map((id, k) => [id, k]));
+    const at = (o: RawOrder) => pos.get(String(o.legacyResourceId)) ?? chunk.length;
+    const rows: OrderExportRow[] = [];
+    for (const o of [...page.nodes].sort((a, b) => at(a) - at(b))) rows.push(...orderExportRows(o, await allLines(io.gql, o), req.timeZone));
+    yield rows;
+    if (io.deadline && i + EXPORT_PAGE_SIZE < order.length && now() > io.deadline) {
+      throw new ExportError("too_large", `Export stopped after ${i + chunk.length} orders: it is too large to finish in time.`);
     }
   }
 }
@@ -633,6 +690,36 @@ export async function* exportOrdersCsv(io: OrdersIO, req: OrdersExportRequest): 
 
 const SCOPES: readonly ExportScope[] = ["current", "all", "search", "dates", "selected"];
 
+/** The export scope of request params (an unknown one is "current", as parseOrdersExportParams reads it). */
+function scopeOf(sp: URLSearchParams): ExportScope {
+  const s = sp.get("scope") ?? "current";
+  return (SCOPES as readonly string[]).includes(s) ? (s as ExportScope) : "current";
+}
+
+/**
+ * The response-due filter of export params as the orders it matches today, for parseOrdersExportParams' `dueIds`:
+ * the same cached read of the store's open disputes as the list (getOpenDisputes), so the file has the orders the
+ * page showed. `ids: null` when nothing needs resolving — no due filter, or a scope that doesn't use the page's search
+ * (all / dates / selected). A failure is a message for the route to return: never an export of every order instead.
+ */
+export async function exportDueIds(
+  storeId: string,
+  sp: URLSearchParams,
+  opts: { timeZone: string; now: Date; withDeadlines: boolean },
+): Promise<{ ok: true; ids: string[] | null } | { ok: false; status: number; message: string }> {
+  const scope = scopeOf(sp);
+  if (scope !== "current" && scope !== "search") return { ok: true, ids: null };
+  const { due } = parseOrderFilters(toRecord(sp), { dueSort: opts.withDeadlines });
+  if (!due) return { ok: true, ids: null };
+  const res = await getOpenDisputes(storeId, opts.withDeadlines);
+  if (!res.ok) return { ok: false, status: 502, message: `The disputes' due dates could not be read: ${res.error.message}` };
+  if (!res.data.dueBy)
+    return opts.withDeadlines
+      ? { ok: false, status: 502, message: "Shopify did not return the disputes' due dates this time. Try again." }
+      : { ok: false, status: 409, message: `${DISPUTES_SCOPE} is required for the response-due filter.` };
+  return { ok: true, ids: dueOrderIds(res.data.dueBy, resolveDue(due, todayInZone(opts.timeZone, opts.now)), opts.timeZone) };
+}
+
 /** URLSearchParams → the record parseOrderFilters reads (repeatable keys stay arrays). */
 function toRecord(sp: URLSearchParams): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
@@ -648,16 +735,19 @@ function toRecord(sp: URLSearchParams): Record<string, string | string[]> {
  * params (view, q, payment, fulfillment, status, delivery, return, channel, risk, tag, range/from/to, sort, dir,
  * after|before), efrom/eto=YYYY-MM-DD (dates scope, shop timezone, inclusive), ids=<numeric order ids, comma-separated>
  * (selected scope: the ticked orders). `span` = dates for the file name.
+ * The page's response-due filter (due/due_from/due_to) needs the store's dispute due dates: pass `dueIds` from
+ * exportDueIds; without them a due filter matches no order (buildOrdersSearchQuery). `withDeadlines` (the store has
+ * DISPUTES_SCOPE) reads the sort as the page does, DUE_SORT included — whose `order` prepareOrdersExport adds.
+ * Routes call prepareOrdersExport, which does all three.
  */
 export function parseOrdersExportParams(
   sp: URLSearchParams,
-  opts: { timeZone: string; now: Date },
+  opts: { timeZone: string; now: Date; dueIds?: readonly string[] | null; withDeadlines?: boolean },
 ): { ok: true; request: OrdersExportRequest; span: { from: string; to: string } | null } | { ok: false; message: string } {
   const { timeZone, now } = opts;
-  const scopeParam = sp.get("scope") ?? "current";
-  const scope: ExportScope = (SCOPES as readonly string[]).includes(scopeParam) ? (scopeParam as ExportScope) : "current";
+  const scope = scopeOf(sp);
   const today = todayInZone(timeZone, now);
-  const filters = parseOrderFilters(toRecord(sp));
+  const filters = parseOrderFilters(toRecord(sp), { dueSort: opts.withDeadlines ?? false });
   const range = filters.range ? resolveRange(filters.range, timeZone, now, { range: "last_30_days", compare: "none" }) : null;
 
   let dates: OrdersExportRequest["dates"] = null;
@@ -679,7 +769,7 @@ export function parseOrdersExportParams(
   const request: OrdersExportRequest = {
     scope,
     format: sp.get("format") === "plain" ? "plain" : "excel",
-    query: buildOrdersSearchQuery(filters, range),
+    query: buildOrdersSearchQuery(filters, range, opts.dueIds ?? null),
     sort: filters.sort,
     dir: filters.dir,
     after: filters.after,
@@ -692,6 +782,41 @@ export function parseOrdersExportParams(
   // the ticked orders may be from any dates: the file is named "selected_<today>", not after the page's range
   const span = dates ?? (scope !== "all" && scope !== "selected" && range ? { from: range.from, to: range.to } : null);
   return { ok: true, request, span };
+}
+
+/**
+ * An orders export request, ready to run, from the page's params (both export routes): the response-due filter turned
+ * into its orders (exportDueIds), the params parsed (parseOrdersExportParams), and — with the due sort — the `order`
+ * the page shows: "current" = that page's rows (the page number is `p`, as the list reads it), "selected" = the ticked
+ * orders in due order. The other scopes keep their own order. Uses the list's cached reads (getOpenDisputes,
+ * listOrderIds), so the file matches what was on screen. A failure is a message + HTTP status for the route.
+ */
+export async function prepareOrdersExport(
+  storeId: string,
+  sp: URLSearchParams,
+  opts: { timeZone: string; now: Date; withDeadlines: boolean },
+): Promise<{ ok: true; request: OrdersExportRequest; span: { from: string; to: string } | null } | { ok: false; status: number; message: string }> {
+  const due = await exportDueIds(storeId, sp, opts);
+  if (!due.ok) return due;
+  const parsed = parseOrdersExportParams(sp, { ...opts, dueIds: due.ids });
+  if (!parsed.ok) return { ok: false, status: 400, message: parsed.message };
+  const { request } = parsed;
+  if (request.sort !== DUE_SORT || (request.scope !== "current" && request.scope !== "selected")) return parsed;
+
+  // The due dates, as the list sorted by them. This read is its own (the page's may have expired): without due dates
+  // now, the file can't be the page's order or rows — refused, like a due filter, rather than a different page.
+  const open = await getOpenDisputes(storeId, opts.withDeadlines);
+  if (!open.ok) return { ok: false, status: 502, message: `The disputes' due dates could not be read: ${open.error.message}` };
+  const dueBy = open.data.dueBy;
+  if (!dueBy) return { ok: false, status: 502, message: "Shopify did not return the disputes' due dates this time. Try again." };
+  if (request.scope === "selected") return { ...parsed, request: { ...request, order: dueSortIds(request.ids ?? [], dueBy, request.dir) } };
+
+  const all = await listOrderIds(storeId, request.query);
+  if (!all.ok) return { ok: false, status: 502, message: `The orders could not be read: ${all.error.message}` };
+  const ordered = dueSortIds(all.data.ids, dueBy, request.dir);
+  const pages = Math.max(1, Math.ceil(ordered.length / ORDERS_PAGE_SIZE));
+  const page = Math.min(listPageNumber(sp.get("p")), pages); // read and clamped exactly like the list
+  return { ...parsed, request: { ...request, order: ordered.slice((page - 1) * ORDERS_PAGE_SIZE, page * ORDERS_PAGE_SIZE) } };
 }
 
 /** Download file name, e.g. orders_export_sol_2026-11-01_2026-11-14.csv */

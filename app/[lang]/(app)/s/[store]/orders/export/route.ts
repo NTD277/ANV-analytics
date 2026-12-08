@@ -4,8 +4,9 @@ import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import { postedExportParams } from "@/lib/export-request";
 import { isLocale } from "@/lib/i18n/config";
 import { adminGraphql } from "@/lib/shopify/client";
-import { exportOrdersCsv, ordersExportFileName, parseOrdersExportParams } from "@/lib/shopify/orders-export";
-import { getStoreStatus } from "@/lib/shopify/status";
+import { DISPUTES_SCOPE } from "@/lib/shopify/orders";
+import { exportOrdersCsv, ordersExportFileName, prepareOrdersExport } from "@/lib/shopify/orders-export";
+import { getStoreStatus, hasScope } from "@/lib/shopify/status";
 import type { Gql } from "@/lib/shopify/transactions";
 import { getStore } from "@/lib/stores/repository";
 
@@ -13,8 +14,10 @@ import { getStore } from "@/lib/stores/repository";
  * GET /[lang]/s/[store]/orders/export — orders as Shopify's "orders_export.csv" (79 columns, one row per line item).
  *
  * Query: scope=current|all|search|dates|selected (+ ids=<the ticked rows' ids>), format=excel|plain, the orders page's params (view, q, payment, fulfillment,
- * status, delivery, return, channel, risk, tag, range/from/to, sort, dir, after|before), efrom/eto=YYYY-MM-DD
+ * status, delivery, return, channel, risk, tag, range/from/to, due/due_from/due_to, sort, dir, after|before), efrom/eto=YYYY-MM-DD
  * (dates scope, shop timezone, inclusive). Streams the header immediately, then one page of orders at a time.
+ * A response-due filter is turned into the orders it matches first, and the due sort into the page's exact orders
+ * (prepareOrdersExport); if the due dates can't be read a due filter is refused rather than widened.
  * Never cached. Without read_all_orders Shopify only returns the last 60 days.
  * POST: the same, the query as a JSON body {"params": …} (lib/export-request.ts) — the dialog's "selected" export,
  * whose ids (ticked on several pages) can be too many for a URL.
@@ -50,8 +53,8 @@ async function exportCsv(req: NextRequest, ctx: Ctx, readParams: () => Promise<U
 
   const params = await readParams();
   if (params instanceof Response) return params;
-  const parsed = parseOrdersExportParams(params, { timeZone, now: new Date(started) });
-  if (!parsed.ok) return text(parsed.message, 400);
+  const parsed = await prepareOrdersExport(store, params, { timeZone, now: new Date(started), withDeadlines: hasScope(status.scopes, DISPUTES_SCOPE) });
+  if (!parsed.ok) return text(parsed.message, parsed.status);
   const { request, span } = parsed;
   const fileName = ordersExportFileName(store, span, request.scope, request.today);
 

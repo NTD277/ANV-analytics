@@ -8,7 +8,7 @@ import { PendingArea } from "@/components/client/url-state";
 import { DateRangeControl } from "@/components/date-range-control";
 import { orderAllStoresLabels, orderExportLabels, orderSheetLabels } from "@/components/orders/export-labels";
 import { MoreFilters } from "@/components/orders/more-filters";
-import { OrderSortMenu } from "@/components/orders/sort-menu";
+import { OrderSortMenu, type SortFieldOption } from "@/components/orders/sort-menu";
 import { enumLabel } from "@/components/orders/status";
 import { TagFilter } from "@/components/orders/tag-filter";
 import { AllStoresSheetDialog } from "@/components/payouts/all-stores-sheet-dialog";
@@ -21,7 +21,7 @@ import { StoreNotReady } from "@/components/store-gate";
 import { storeTitle } from "@/components/stores/metadata";
 import { hrefWith, ViewTabs } from "@/components/ui/nav";
 import { Banner, Button, Card, Page, Skeleton } from "@/components/ui/primitives";
-import { formatMonthLabel, formatRangeLabel, monthBounds, monthOfResolved, recentMonths, resolveRange, todayInZone, type RangePreset } from "@/lib/date-range";
+import { addDays, formatMonthLabel, formatRangeLabel, monthBounds, monthOfResolved, recentMonths, resolveRange, todayInZone, type RangePreset } from "@/lib/date-range";
 import { formatNumber } from "@/lib/format";
 import { SHEET_ID_ENV, sheetSetupFor, spreadsheetUrl, type SheetSetupProblem } from "@/lib/google/sheets";
 import { fmt, intlLocale, type Locale } from "@/lib/i18n/config";
@@ -32,30 +32,43 @@ import { payoutsMessages } from "@/lib/i18n/messages/payouts";
 import {
   buildOrdersSearchQuery,
   countOrders,
+  DISPUTES_SCOPE,
+  DUE_PRESETS,
+  DUE_SORT,
+  dueOrderIds,
   getOpenDisputes,
   getStaleUnfulfilled,
   hasActiveFilters,
+  idsCount,
+  listOrderIds,
   listOrders,
+  listOrdersByDue,
+  listPageNumber,
   ORDER_FILTER_PARAMS,
   ORDER_LIST_PARAMS,
   ORDER_VIEWS,
   parseOrderFilters,
   PAYMENT_FILTERS,
+  resolveDue,
   RETURN_FILTERS,
   RISK_FILTERS,
   SORT_DEFAULT_DIR,
   SORT_FIELDS,
   STALE_UNFULFILLED_DAYS,
   staleUnfulfilledParams,
-  type ListOrdersArgs,
+  type DuePreset,
   type OpenDisputes,
   type OrderCount,
+  type OrdersPage,
+  type OrderFilters,
   type OrderView,
   type SortField,
   type StaleUnfulfilled,
 } from "@/lib/shopify/orders";
 import type { DataResult } from "@/lib/shopify/result";
 import { isDemoStore } from "@/lib/shopify/demo";
+import { hasScope } from "@/lib/shopify/status";
+import { DueDateFilter, type DueCounts, type DueFilterProps } from "@/components/orders/due-filter";
 import { DATASETS } from "@/lib/shopify/sheet-datasets";
 import { monthFormat, monthOf, monthTabName } from "@/lib/shopify/transactions-monthly";
 import { loadStoreContext, type StoreContext } from "@/lib/store-context";
@@ -80,8 +93,14 @@ import { SheetButton } from "@/components/payouts/sheet-export-dialog";
  *   risk=high|medium|low|none|pending                                                                 (repeatable)
  *   tag=<tag>                                  repeatable, AND-ed
  *   range=<preset>|custom&from=&to=            created_at in the shop timezone (absent = all time)
+ *   due=today|tomorrow|next_3_days|next_7_days|next_14_days|custom&due_from=&due_to=
+ *                                              disputes needing a response whose evidence is due on those shop-local
+ *                                              days (needs read_shopify_payments_disputes; an id group in the search)
  *   sort=created_at|number|updated_at|customer|total|items|payment|fulfillment|destination  &dir=asc|desc
+ *   sort=due                                   response due date (DUE_SORT, the app's own sort): offered and the
+ *                                              default on the Disputes tab / with a due filter, soonest first
  *   after=<cursor> | before=<cursor>  &p=<n>   cursor pagination (50 per page); p = page number for "51–100"
+ *                                              (the due sort pages by `p` alone)
  *
  * Header actions like Order transactions: Export all stores (Google Sheets, one month per store), Export to
  * Sheets (this store, orders spreadsheet) and Export (Shopify's orders_export.csv layout). The Month filter sets
@@ -145,11 +164,12 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
   const status = ctx.status;
   if (!status.ok) return <StoreNotReady ctx={ctx} title={t.title} />;
 
-  const filters = parseOrderFilters(sp);
+  // the store's dispute due dates can be read: the response-due filter and the due sort (DUE_SORT)
+  const withDeadlines = hasScope(status.scopes, DISPUTES_SCOPE);
+  const filters = parseOrderFilters(sp, { dueSort: withDeadlines });
   const now = new Date();
   const today = todayInZone(ctx.timeZone, now);
   const range = filters.range ? resolveRange(filters.range, ctx.timeZone, now, { range: "last_30_days", compare: "none" }) : null;
-  const query = buildOrdersSearchQuery(filters, range);
   const filtered = hasActiveFilters(filters);
   // Month filter: the last MONTHS_SHOWN months, plus an older month the URL already selects.
   const month = monthOfResolved(range);
@@ -166,14 +186,27 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
     open: t.viewOpen,
     archived: t.viewArchived,
   };
+  // The Disputes tab opens on its own default sort (by response due date, soonest first): its link drops the sort, and
+  // so do the other tabs' links while the due sort is on (it isn't theirs). Other sorts carry over like the filters.
   const tabs = ORDER_VIEWS.map((v) => ({
     view: v,
     label: viewLabels[v],
-    href: hrefWith(path, sp, { view: v === "all" ? null : v, after: null, before: null }),
+    href: hrefWith(path, sp, {
+      view: v === "all" ? null : v,
+      after: null,
+      before: null,
+      // explicit for the Disputes tab where it has the due sort: a sort change still loading elsewhere can't ride along
+      // (TransitionLink replays only the keys a link changes onto an in-flight URL)
+      ...(v === "disputes" && withDeadlines
+        ? { sort: DUE_SORT, dir: "asc" }
+        : v === "disputes" || filters.sort === DUE_SORT
+          ? { sort: null, dir: null }
+          : {}),
+    }),
     active: filters.view === v,
   }));
 
-  const sortFields = (Object.keys(SORT_FIELDS) as SortField[]).map((f) => {
+  const sortFields: SortFieldOption[] = (Object.keys(SORT_FIELDS) as SortField[]).map((f) => {
     const kind = SORT_DIR_LABELS[f];
     return {
       value: f,
@@ -183,27 +216,60 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
       defaultDir: SORT_DEFAULT_DIR[f],
     };
   });
+  // the due sort: offered (first, it is the default there) where parseOrderFilters allows it
+  if (withDeadlines && (filters.view === "disputes" || filters.due)) {
+    sortFields.unshift({ value: DUE_SORT, label: t.sort_due, asc: t.sortDueSoonest, desc: t.sortDueLatest, defaultDir: "asc" });
+  }
+
+  // every open dispute of the store (not the list's filters): the Disputes tab's count, the rows' badges and due
+  // dates, the response-due filter and the due sort (the due dates need DISPUTES_SCOPE; every connected store had it
+  // 2026-12-07)
+  const disputes = settled(getOpenDisputes(ctx.storeId, withDeadlines));
+  const dueDays = filters.due ? resolveDue(filters.due, today) : null;
+  // The search. With the response-due filter it waits for the due dates (one cached read) and names the matching
+  // orders; that read failing, or no due dates (scope), is the list's error — never a silently unfiltered list.
+  const query: Promise<DataResult<string>> = dueDays
+    ? disputes.then((res): DataResult<string> => {
+        if (!res.ok) return res;
+        if (!res.data.dueBy) return { ok: false, error: noDueDates(withDeadlines) };
+        return { ok: true, data: buildOrdersSearchQuery(filters, range, dueOrderIds(res.data.dueBy, dueDays, ctx.timeZone)) };
+      })
+    : Promise.resolve({ ok: true, data: buildOrdersSearchQuery(filters, range) });
 
   // Start list + count NOW (in parallel with the metrics strip below); each streams in its own boundary.
-  const listArgs: ListOrdersArgs = {
-    query,
-    sort: filters.sort,
-    dir: filters.dir,
-    after: filters.after,
-    before: filters.before,
-    withCustomer: features.customers,
-  };
-  const list = settled(listOrders(ctx.storeId, listArgs));
-  const count = settled(countOrders(ctx.storeId, query));
-  // every open dispute of the store (not the list's filters): the Disputes tab's count + the rows' badges
-  const disputes = settled(getOpenDisputes(ctx.storeId));
+  // The due sort orders the list itself (listOrdersByDue: every matching id, sorted by due date, paged by `?p=`);
+  // every other sort is Shopify's, paged by cursor.
+  const { sort, dir } = filters;
+  const paging = sort === DUE_SORT ? { after: null, before: null } : { after: filters.after, before: filters.before };
+  let list: Promise<DataResult<OrdersPage>>;
+  let count: Promise<DataResult<OrderCount>>;
+  if (sort === DUE_SORT) {
+    // the matching ids and the due dates are read side by side; the count needs only the ids
+    const ids = query.then((q) => (q.ok ? listOrderIds(ctx.storeId, q.data) : q));
+    list = settled(
+      Promise.all([ids, disputes]).then(([all, d]) =>
+        listOrdersByDue(ctx.storeId, { dir, page: listPageNumber(sp.p), withCustomer: features.customers }, all, d.ok ? d.data.dueBy : null),
+      ),
+    );
+    count = settled(ids.then(idsCount));
+  } else {
+    list = settled(query.then((q) => (q.ok ? listOrders(ctx.storeId, { sort, dir, ...paging, query: q.data, withCustomer: features.customers }) : q)));
+    count = settled(query.then((q) => (q.ok ? countOrders(ctx.storeId, q.data) : q)));
+  }
+  const listArgs = { ...paging, withCustomer: features.customers };
   // the plain Unfulfilled tab only: following the banner's link sets filters, which hides the banner again
   const stale = filters.view === "unfulfilled" && !filtered ? settled(getStaleUnfulfilled(ctx.storeId, ctx.timeZone, today)) : null;
 
-  const metricsRange = range ? { from: range.from, to: range.to } : { from: today, to: today };
   const metricsLabel = !range ? t.metricToday : range.preset === "custom" ? formatRangeLabel(range.from, range.to, lang) : dates[lang][range.preset];
+  const metricsRange = range ? { from: range.from, to: range.to } : { from: today, to: today };
   // row checkboxes go with the exports they feed (the demo store has none)
   const selectable = !isDemoStore(ctx.store);
+  // Response-due pill: offered where the due dates can be read; shown anyway while the URL has one, so it can be cleared.
+  // Its counts per preset stream in with the disputes, as a promise the open panel reads (the pill works without them).
+  const duePill =
+    withDeadlines || filters.due ? (
+      <DueDateFilter {...dueFilterProps(t, lang, filters, today, c.clear)} counts={dueCounts(disputes, today, ctx.timeZone)} />
+    ) : null;
 
   const content = (
     <Page
@@ -295,7 +361,7 @@ async function OrdersView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[s
               clearLabel={c.clear}
             />
             <DateRangeControl lang={lang} range={range} today={today} allowAll presets={DATE_PRESETS} timeZone={ctx.timeZone} />
-            <FilterPills t={t} filters={filters} clearLabel={c.clear} />
+            <FilterPills t={t} filters={filters} clearLabel={c.clear} duePill={duePill} />
             {filtered ? <ClearFilters params={[...ORDER_FILTER_PARAMS]} label={t.clearAll} /> : null}
           </div>
         </div>
@@ -483,19 +549,81 @@ async function StaleUnfulfilledBanner({
   );
 }
 
+/**
+ * The list's error when a due filter can't be applied because the due dates are unknown: the scope is missing (fixed
+ * on Connect), or — with the scope — Shopify's disputes read failed this time and the search filled in the statuses
+ * (a transient failure: Retry).
+ */
+function noDueDates(withScope: boolean): { code: string; message: string } {
+  // due_dates_unavailable: a code of its own (localized in statusMessages; unknown to error-codes.ts → "Try again")
+  return withScope
+    ? { code: "due_dates_unavailable", message: "Shopify did not return the disputes' due dates this time." }
+    : { code: "access_denied", message: `${DISPUTES_SCOPE} is required for the response-due filter.` };
+}
+
 /** Loaders return DataResult; this only guards an unexpected rejection of a promise that may never be awaited. */
 function settled<T>(p: Promise<DataResult<T>>): Promise<DataResult<T>> {
   return p.catch((e: unknown) => ({ ok: false, error: { code: "http_error", message: e instanceof Error ? e.message : String(e) } }));
+}
+
+/**
+ * Last day of the due filter's calendar, from today. Shopify gives ~2–6 weeks to answer (SOL 2026-12-07: 7–38 days
+ * ahead); the calendar opens on this month either way (CalendarRange `ahead`), so a generous end costs nothing.
+ */
+const DUE_CALENDAR_DAYS = 90;
+
+/** The due pill's props from the URL alone (no counts yet). */
+function dueFilterProps(t: OrdersMessages, lang: Locale, filters: OrderFilters, today: string, clearLabel: string): DueFilterProps {
+  const d = dates[lang];
+  return {
+    label: t.filterDue,
+    value: filters.due?.due ?? null,
+    from: filters.due?.due === "custom" ? filters.due.from : null,
+    to: filters.due?.due === "custom" ? filters.due.to : null,
+    presets: (Object.keys(DUE_PRESETS) as DuePreset[]).map((p) => ({ value: p, label: t[`due_${p}`] })),
+    today,
+    max: addDays(today, DUE_CALENDAR_DAYS),
+    lang,
+    hint: t.dueHint,
+    countLabel: { one: t.dueCountOne, other: t.dueCount },
+    labels: {
+      custom: d.custom,
+      apply: d.apply,
+      cancel: d.cancel,
+      prevMonth: d.prevMonth,
+      nextMonth: d.nextMonth,
+      pickEnd: d.pickEnd,
+      clear: clearLabel,
+    },
+  };
+}
+
+/**
+ * How many disputes each due preset matches — the whole store's disputes waiting for a response, not narrowed by the
+ * other filters — once the open disputes are read; null when their due dates are unknown. Handed to the client pill
+ * as a promise.
+ */
+function dueCounts(disputes: Promise<DataResult<OpenDisputes>>, today: string, timeZone: string): Promise<DueCounts> {
+  return disputes.then((res) => {
+    const dueBy = res.ok ? res.data.dueBy : null;
+    if (!dueBy) return null;
+    return Object.fromEntries(
+      (Object.keys(DUE_PRESETS) as DuePreset[]).map((p) => [p, dueOrderIds(dueBy, resolveDue({ due: p }, today), timeZone).length]),
+    );
+  });
 }
 
 function FilterPills({
   t,
   filters,
   clearLabel,
+  duePill,
 }: {
   t: OrdersMessages;
   filters: ReturnType<typeof parseOrderFilters>;
   clearLabel: string;
+  /** The response-due pill (null when the store's due dates can't be read): a pill of its own on the Disputes tab. */
+  duePill: ReactNode;
 }) {
   const payment = PAYMENT_FILTERS.map((v) => ({ value: v, label: enumLabel(t, "fin", v.toUpperCase()) }));
   const fulfillment = [
@@ -528,12 +656,15 @@ function FilterPills({
   const risk = RISK_FILTERS.map((v) => ({ value: v, label: enumLabel(t, "risk", v.toUpperCase()) }));
 
   // Payment, fulfillment and status are always pills; the rest wait in "+ Thêm bộ lọc" until used (an active one
-  // is a pill too), so the bar fits one row on a 1280px screen.
+  // is a pill too), so the bar fits one row on a 1280px screen. The response-due filter is a pill of its own on the
+  // Disputes tab (what that tab is for), and waits in the menu on the other tabs.
+  const dueOwnPill = filters.view === "disputes";
   return (
     <>
       <FilterPill label={t.filterPayment} param="payment" options={payment} selected={filters.payment} clearLabel={clearLabel} />
       <FilterPill label={t.filterFulfillment} param="fulfillment" options={fulfillment} selected={filters.fulfillment} clearLabel={clearLabel} />
       <FilterPill label={t.filterStatus} param="status" options={statusOptions} selected={filters.status} clearLabel={clearLabel} />
+      {duePill && dueOwnPill ? duePill : null}
       <MoreFilters
         label={t.addFilter}
         items={[
@@ -572,6 +703,7 @@ function FilterPills({
               />
             ),
           },
+          ...(duePill && !dueOwnPill ? [{ key: "due", label: t.filterDue, active: filters.due != null, pill: duePill }] : []),
         ]}
       />
     </>

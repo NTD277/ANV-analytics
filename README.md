@@ -193,10 +193,15 @@ Chung cho mọi trang có nút **Làm mới**: dòng dưới tiêu đề ghi d�
 
 - Các tab: Tất cả, Chưa xử lý, Chưa thanh toán, **Tranh chấp** (đơn có chargeback cần phản hồi hoặc đang xem xét; tab ghi số đơn, vd. "Tranh chấp (3)"), Đang mở, Đã lưu trữ.
 - Đơn có tranh chấp có nhãn ở dòng và ở trang đơn ("Tranh chấp: Cần phản hồi"…); trang đơn có thẻ **Tranh chấp** với nút **Phản hồi trong Shopify admin**. Đầu trang đơn có nút **Mở trong Shopify admin** (app chỉ đọc: giao hàng, hoàn tiền, trả lời chargeback đều làm trong Shopify).
+- **Hạn phản hồi** của tranh chấp đang *Cần phản hồi* (ngày Shopify tự động phản hồi, như banner "will be challenged automatically on …" trong Shopify admin):
+  - mỗi dòng có nhãn "Hạn 17 thg 12" (đỏ khi còn ≤ 2 ngày, vàng trong tuần, xám nếu xa hơn); thẻ Tranh chấp ở trang đơn ghi đủ ngày giờ và số ngày còn lại;
+  - bộ lọc **Hạn phản hồi**: Hôm nay, Ngày mai, 3 / 7 / 14 ngày tới (kèm số tranh chấp của cả cửa hàng) hoặc **Tuỳ chỉnh** để chọn một ngày / khoảng ngày trên lịch. Là một ô riêng ở tab Tranh chấp, ở các tab khác nằm trong **+ Thêm bộ lọc**. Ngày theo giờ cửa hàng; đơn đang xem xét (đã gửi phản hồi) không tính;
+  - Xuất file / Xuất ra Sheets với "Trang hiện tại" hoặc "N đơn khớp với bộ lọc" ra đúng các đơn đó. Không đọc được hạn (thiếu quyền, Shopify lỗi) thì danh sách báo lỗi và xuất file bị từ chối, không bao giờ ra toàn bộ đơn.
+  - **Sắp xếp theo Hạn phản hồi** (mặc định ở tab Tranh chấp và khi đang lọc theo Hạn phản hồi): hạn gần nhất trước, đổi được thành "Xa nhất trước" trong menu Sắp xếp. Đơn **Đang xem xét** (đã phản hồi, không còn hạn) luôn xếp cuối, đơn mới trước. Shopify không sắp được theo hạn nên app tự xếp: đọc mã mọi đơn khớp bộ lọc (tối đa 1.000), xếp theo hạn rồi chia trang 50 đơn theo số trang (`?p=2`). Xuất file "Trang hiện tại" và "Đã chọn" ra đúng thứ tự đó.
 - Tab **Chưa xử lý**: mỗi đơn có số ngày đã chờ; dòng cảnh báo "N đơn đã thanh toán chưa xử lý quá 3 ngày" mở đúng các đơn đó, cũ nhất trước.
 - Thanh lọc: Tháng, khoảng ngày, Trạng thái thanh toán, Trạng thái xử lý và Trạng thái luôn hiện; Phương thức giao hàng, Trạng thái trả hàng, Kênh bán hàng, Mức độ rủi ro và Gắn thẻ nằm trong **+ Thêm bộ lọc** cho tới khi dùng.
 - Cuối danh sách: "51–100 / 5.676 đơn hàng"; số trang nằm trong URL (`?p=`), nên quay lại từ trang đơn vẫn đúng trang.
-- Quyền `read_shopify_payments_disputes` là **tuỳ chọn**: có thì thẻ Tranh chấp ghi thêm loại (chargeback / inquiry). Chưa thêm quyền này vào app khi chưa chắc Shopify cấp mà không cần duyệt (giống `read_shopify_payments`); thiếu nó mọi thứ khác vẫn chạy.
+- Quyền `read_shopify_payments_disputes` (hoặc `write_`, mọi store đang nối đều có từ 2026-12-07): có thì thẻ Tranh chấp ghi thêm loại (chargeback / inquiry), và có hạn phản hồi + bộ lọc Hạn phản hồi. Thiếu nó thì không có hạn, bộ lọc bị ẩn; mọi thứ khác vẫn chạy (số tranh chấp lấy từ tìm kiếm đơn).
 
 ### Phân tích
 

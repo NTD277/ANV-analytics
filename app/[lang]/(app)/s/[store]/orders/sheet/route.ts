@@ -8,10 +8,11 @@ import { lockSheetTab, syncRowsToSheet, type SheetRow } from "@/lib/google/sheet
 import { sheetSetupFor, sheetsClient, spreadsheetUrl } from "@/lib/google/sheets";
 import { isLocale } from "@/lib/i18n/config";
 import { adminGraphql } from "@/lib/shopify/client";
-import { exportOrderRows, parseOrdersExportParams } from "@/lib/shopify/orders-export";
+import { DISPUTES_SCOPE } from "@/lib/shopify/orders";
+import { exportOrderRows, prepareOrdersExport } from "@/lib/shopify/orders-export";
 import { ORDERS_SHEET, toOrderSheetRow } from "@/lib/shopify/orders-sheet";
 import { DATASETS, WRITE_DEADLINE_MS } from "@/lib/shopify/sheet-datasets";
-import { getStoreStatus } from "@/lib/shopify/status";
+import { getStoreStatus, hasScope } from "@/lib/shopify/status";
 import type { Gql } from "@/lib/shopify/transactions";
 import { monthKey, monthOf, monthOfTabName, parseMonth, resolveMonthTab } from "@/lib/shopify/transactions-monthly";
 import { getStore } from "@/lib/stores/repository";
@@ -88,8 +89,13 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/[lang]/s/[store
   const body = (await req.json().catch(() => null)) as { params?: unknown; tab?: unknown } | null;
   const params = new URLSearchParams(typeof body?.params === "string" ? body.params.slice(0, MAX_EXPORT_PARAMS) : "");
   const timeZone = status.shop.ianaTimezone || "UTC";
-  const parsed = parseOrdersExportParams(params, { timeZone, now: new Date(started) });
-  if (!parsed.ok) return fail("bad_request", parsed.message, 400);
+  // the page's response-due filter → its orders (refused, never widened, when the due dates can't be read), and the
+  // due sort → the page's exact orders
+  const parsed = await prepareOrdersExport(store, params, { timeZone, now: new Date(started), withDeadlines: hasScope(status.scopes, DISPUTES_SCOPE) });
+  if (!parsed.ok) {
+    const code = parsed.status === 400 ? "bad_request" : parsed.status === 409 ? "access_denied" : "shopify_error";
+    return fail(code, parsed.message, parsed.status);
+  }
   // Any existing tab may be picked; only the store's own tabs are created when missing:
   // its default tab ("SOL Footwear") and its month tabs ("SOL Footwear 10/26").
   const picked = typeof body?.tab === "string" ? body.tab.trim().slice(0, 100) : "";

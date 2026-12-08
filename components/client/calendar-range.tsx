@@ -4,9 +4,12 @@ import { useMemo, useState } from "react";
 import { IconChevronLeft, IconChevronRight } from "@/components/ui/icons";
 
 /**
- * Two-month calendar range picker (Shopify admin style; phones show only the right month): Sunday-first grids,
+ * Two-month calendar range picker (Shopify admin style; phones show only one month): Sunday-first grids,
  * ← → month navigation, click a start day then an end day, highlighted range. Works purely on "YYYY-MM-DD"
- * strings, so the dates are whatever calendar the caller uses (the shop's timezone); days after `max` are disabled.
+ * strings, so the dates are whatever calendar the caller uses (the shop's timezone); days after `max` (and before
+ * `min`) are disabled.
+ * `ahead`: a calendar of coming days (from `min` = today on): it opens on the range's first month, or `min`'s, on the
+ * LEFT, and phones show that left month — instead of a calendar of past days, which ends on the right with today.
  */
 
 export type CalendarRangeValue = { from: string | null; to: string | null };
@@ -29,6 +32,8 @@ export function CalendarRange({
   onChange,
   max,
   min,
+  today,
+  ahead = false,
   locale,
   labels,
 }: {
@@ -37,19 +42,24 @@ export function CalendarRange({
   /** Last selectable day (today in the shop timezone). */
   max: string;
   min?: string;
+  /** The day marked as today (underlined, aria-current); defaults to `max` (calendars of past days end today). */
+  today?: string;
+  /** Coming days (see above): the left month leads — it opens there and phones show it. */
+  ahead?: boolean;
   /** BCP-47 locale for month / weekday names, e.g. "en-US". */
   locale: string;
   labels: { prev: string; next: string };
 }) {
   const maxMonth = max.slice(0, 7);
   const minMonth = min?.slice(0, 7);
-  // The left month; the right one is left + 1 and stays within the months of `min` … `max`. It opens with the
-  // range's end month on the right: phones show only that one, and from sm up a range that started the month
-  // before is whole.
-  const [left, setLeft] = useState(() => {
-    const end = (value.to ?? value.from ?? max).slice(0, 7);
-    return shiftMonth(end > maxMonth ? maxMonth : minMonth && end < minMonth ? minMonth : end, -1);
-  });
+  const clamp = (ym: string) => (ym > maxMonth ? maxMonth : minMonth && ym < minMonth ? minMonth : ym);
+  // The left month; the right one is left + 1. Past days: it opens with the range's end month on the right (phones
+  // show only that one; from sm up a range that started the month before is whole), and the right month stays within
+  // the months of `min` … `max`. Coming days (`ahead`): it opens with the range's first month (or `min`'s) on the
+  // left, and the left month — the one phones show — stays within them.
+  const [left, setLeft] = useState(() =>
+    ahead ? clamp((value.from ?? value.to ?? min ?? max).slice(0, 7)) : shiftMonth(clamp((value.to ?? value.from ?? max).slice(0, 7)), -1),
+  );
   const [hover, setHover] = useState<string | null>(null);
 
   const fmt = useMemo(
@@ -72,9 +82,10 @@ export function CalendarRange({
     else onChange({ from, to: day });
   }
 
-  // both on the right month, the one phones show
-  const canNext = shiftMonth(left, 1) < maxMonth;
-  const canPrev = !minMonth || shiftMonth(left, 1) > minMonth;
+  // both on the month phones show (the right one; the left one for `ahead`)
+  const shown = ahead ? left : shiftMonth(left, 1);
+  const canNext = shown < maxMonth;
+  const canPrev = !minMonth || shown > minMonth;
   const navBtn =
     "grid size-8 place-items-center rounded-lg hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-30";
 
@@ -93,7 +104,7 @@ export function CalendarRange({
           <Month
             key={ym}
             ym={ym}
-            hideOnPhone={idx === 0}
+            hideOnPhone={idx === (ahead ? 1 : 0)}
             title={fmt.month.format(utc(`${ym}-01`))}
             weekdays={weekdays}
             fullDate={(d) => fmt.full.format(utc(d))}
@@ -101,6 +112,7 @@ export function CalendarRange({
             end={end}
             max={max}
             min={min}
+            today={today ?? max}
             onPick={pick}
             onHover={setHover}
           />
@@ -119,6 +131,7 @@ function Month({
   end,
   max,
   min,
+  today,
   hideOnPhone,
   onPick,
   onHover,
@@ -131,6 +144,7 @@ function Month({
   end: string | null;
   max: string;
   min?: string;
+  today: string;
   hideOnPhone: boolean;
   onPick: (d: string) => void;
   onHover: (d: string | null) => void;
@@ -174,14 +188,14 @@ function Month({
                   disabled={disabled}
                   aria-label={fullDate(d)}
                   aria-pressed={isEdge}
-                  aria-current={d === max ? "date" : undefined}
+                  aria-current={d === today ? "date" : undefined}
                   onClick={() => onPick(d)}
                   onMouseEnter={() => onHover(d)}
                   onFocus={() => onHover(d)}
                   className={[
                     "grid size-8 place-items-center rounded-lg text-[13px] tnum focus-visible:outline-2 focus-visible:outline-accent disabled:text-faint disabled:opacity-50",
                     isEdge ? "bg-primary font-semibold text-white" : inRange ? "text-ink hover:bg-line" : "text-ink hover:bg-surface-hover",
-                    d === max && !isEdge ? "underline underline-offset-4" : "",
+                    d === today && !isEdge ? "underline underline-offset-4" : "",
                   ].join(" ")}
                 >
                   {Number(d.slice(8))}

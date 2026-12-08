@@ -31,6 +31,8 @@ export const statusMessages = defineMessages({
       "Shopify refused access (HTTP 403): the store may be locked or flagged, or the app is blocked (uninstalled, IP allowlist).",
     throttled: "Shopify is rate limiting requests. Try again in a moment.",
     store_not_found: "This store isn't configured.",
+    /** the orders list's response-due filter: Shopify's disputes read failed this time (the store has the scope) */
+    due_dates_unavailable: "Shopify didn't return the disputes' response due dates this time, so the Response due filter can't be applied. Try again.",
     generic: "Shopify returned an error: {message}",
     missingScopesTitle: "Some features are off",
     missingScopesHint: "Grant these scopes to enable them: {scopes}",
@@ -74,6 +76,7 @@ export const statusMessages = defineMessages({
       "Shopify từ chối truy cập (HTTP 403): cửa hàng có thể đang bị khoá hoặc bị gắn cờ, hoặc app bị chặn (đã gỡ, danh sách IP cho phép).",
     throttled: "Shopify đang giới hạn tốc độ. Thử lại sau giây lát.",
     store_not_found: "Cửa hàng này chưa được cấu hình.",
+    due_dates_unavailable: "Lần này Shopify không trả về hạn phản hồi của các tranh chấp nên chưa lọc được theo Hạn phản hồi. Hãy thử lại.",
     generic: "Shopify báo lỗi: {message}",
     missingScopesTitle: "Một số tính năng đang tắt",
     missingScopesHint: "Cấp thêm các quyền sau để bật: {scopes}",

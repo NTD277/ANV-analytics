@@ -119,6 +119,15 @@ export function cursorPageHrefs(
 }
 
 /**
+ * Previous / next links of a list paged by number alone (`p`, no cursor — e.g. the orders' due sort): page 1 is the
+ * plain URL (no `p`), like cursorPageHrefs; any cursor in the URL is dropped.
+ */
+export function numberPageHrefs(pathname: string, sp: SearchParams, page: number, hasNextPage: boolean): { prevHref: string | null; nextHref: string | null; page: number } {
+  const at = (n: number) => hrefWith(pathname, sp, { after: null, before: null, [PAGE_INDEX_PARAM]: n > 1 ? String(n) : null });
+  return { prevHref: page > 1 ? at(page - 1) : null, nextHref: hasNextPage ? at(page + 1) : null, page };
+}
+
+/**
  * "51–100": the rows of this page, from its number — or "51–100 / 5.676 đơn hàng" ("51–100 of 5,676 orders")
  * with `total`, an already formatted count. Null when the page number is unknown or the page is empty.
  */

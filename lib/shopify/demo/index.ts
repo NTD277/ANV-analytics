@@ -47,6 +47,8 @@ const SCOPES = [
   "read_reports",
   "read_shopify_payments_accounts",
   "read_shopify_payments_payouts",
+  // every connected store has it (write_, 2026-12-07): the rows' due dates and the response-due filter
+  "read_shopify_payments_disputes",
   "read_products",
 ];
 

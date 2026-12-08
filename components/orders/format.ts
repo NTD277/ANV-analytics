@@ -41,6 +41,29 @@ export function formatOrderDate(iso: string, tz: string, locale: Locale, today: 
 }
 
 /**
+ * A dispute's response deadline (evidenceDueBy) against the shop's `today`: `short` for a row badge ("Due today",
+ * "Due tomorrow", "Due Dec 17"), `full` for screen readers and the order page ("Response due December 17, 2026 at
+ * 11:00 pm (10 days left)", like the admin's banner), `days` until that shop-local day (negative when past).
+ */
+export function dueParts(
+  iso: string,
+  tz: string,
+  locale: Locale,
+  today: string,
+  t: OrdersMessages,
+): { short: string; full: string; long: string; left: string; days: number } {
+  const at = new Date(iso);
+  const day = todayInZone(tz, at);
+  const days = diffDays(today, day);
+  const sameYear = day.slice(0, 4) === today.slice(0, 4);
+  const date = dtf(locale, tz, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }).format(at);
+  const short = days === 0 ? t.dueOnToday : days === 1 ? t.dueOnTomorrow : fmt(t.dueOn, { date });
+  const left = days < 0 ? t.dueLeftPast : days === 0 ? t.dueLeftToday : days === 1 ? t.dueLeftOne : fmt(t.dueLeft, { count: days });
+  const long = fmt(t.dateAt, { date: dtf(locale, tz, { dateStyle: "long" }).format(at), time: formatTime(iso, tz, locale) });
+  return { short, full: fmt(t.dueFull, { date: long, left }), long, left, days };
+}
+
+/**
  * Payment gateway handle / formattedGateway → display name. Real store values: gateway "paypal"
  * (formattedGateway "Paypal"), "shopify_payments" ("Shopify Payments"); ShopifyQL payment_gateway "paypal".
  */

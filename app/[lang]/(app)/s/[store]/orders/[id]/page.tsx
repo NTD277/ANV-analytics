@@ -15,7 +15,8 @@ import { formatDateTime } from "@/lib/format";
 import { fmt } from "@/lib/i18n/config";
 import { common } from "@/lib/i18n/messages/common";
 import { ordersMessages, type OrdersMessages } from "@/lib/i18n/messages/orders";
-import { DISPUTES_SCOPE, getOrder, getOrderDisputes, ORDER_NOT_FOUND, type OrderDispute } from "@/lib/shopify/orders";
+import { todayInZone } from "@/lib/date-range";
+import { DISPUTES_SCOPE, getOpenDisputes, getOrder, getOrderDisputes, ORDER_NOT_FOUND, type OrderDispute } from "@/lib/shopify/orders";
 import type { DataResult } from "@/lib/shopify/result";
 import { hasScope } from "@/lib/shopify/status";
 import { loadStoreContext } from "@/lib/store-context";
@@ -23,6 +24,7 @@ import {
   CustomerCard,
   DetailsCard,
   DisputeCard,
+  DisputeDueLine,
   FulfillmentsCard,
   ItemsCard,
   NotesCard,
@@ -90,7 +92,8 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
   );
 
   // in parallel with the order; a failure only hides the dispute badge and card
-  const disputes = getOrderDisputes(ctx.storeId, id, hasScope(status.scopes, DISPUTES_SCOPE)).catch(
+  const withDisputesScope = hasScope(status.scopes, DISPUTES_SCOPE);
+  const disputes = getOrderDisputes(ctx.storeId, id, withDisputesScope).catch(
     (e: unknown): DataResult<OrderDispute[]> => ({ ok: false, error: { code: "http_error", message: e instanceof Error ? e.message : String(e) } }),
   );
   const res = await getOrder(ctx.storeId, id, status.features.customers, Boolean(status.features.products));
@@ -150,7 +153,12 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/[lang]/s/[st
           <ItemsCard order={order} ctx={cardCtx} />
           <FulfillmentsCard order={order} ctx={cardCtx} />
           <Suspense fallback={null}>
-            <DisputeSection disputes={disputes} ctx={cardCtx} adminUrl={adminUrl} />
+            <DisputeSection
+              disputes={disputes}
+              ctx={cardCtx}
+              adminUrl={adminUrl}
+              due={{ storeId: ctx.storeId, orderId: id, withScope: withDisputesScope, today: todayInZone(ctx.timeZone, new Date()) }}
+            />
           </Suspense>
           <PaymentCard order={order} ctx={cardCtx} />
           <TransactionsCard order={order} ctx={cardCtx} />
@@ -176,17 +184,38 @@ async function DisputeHeaderBadge({ disputes, t }: { disputes: Promise<DataResul
   return res.ok && res.data.length ? <DisputeBadge status={res.data[0].status} t={t} /> : null;
 }
 
+/**
+ * The dispute card, as soon as the order's disputes are known. A dispute that needs a response also gets its deadline
+ * ("Hạn phản hồi: …", the admin banner's date) from the store's open disputes — the list's cached read, so usually no
+ * extra request — streamed into the card on its own, so a slow read never holds the card back. Without the disputes
+ * scope, or if that read fails, the card has no date.
+ */
 async function DisputeSection({
   disputes,
   ctx,
   adminUrl,
+  due,
 }: {
   disputes: Promise<DataResult<OrderDispute[]>>;
   ctx: Parameters<typeof DisputeCard>[0]["ctx"];
   adminUrl: string;
+  due: { storeId: string; orderId: string; withScope: boolean; today: string };
 }) {
   const res = await disputes;
-  return res.ok ? <DisputeCard disputes={res.data} ctx={ctx} adminUrl={adminUrl} /> : null;
+  if (!res.ok) return null;
+  const line =
+    due.withScope && res.data.some((d) => d.status === "NEEDS_RESPONSE") ? (
+      <Suspense fallback={null}>
+        <DisputeDue {...due} ctx={ctx} />
+      </Suspense>
+    ) : null;
+  return <DisputeCard disputes={res.data} ctx={ctx} adminUrl={adminUrl} due={line} />;
+}
+
+async function DisputeDue({ storeId, orderId, today, ctx }: { storeId: string; orderId: string; today: string; ctx: Parameters<typeof DisputeCard>[0]["ctx"] }) {
+  const open = await getOpenDisputes(storeId, true).catch(() => null);
+  const iso = open?.ok ? open.data.dueBy?.[orderId] : undefined;
+  return iso ? <DisputeDueLine iso={iso} ctx={ctx} today={today} /> : null;
 }
 
 function OrderDetailSkeleton() {

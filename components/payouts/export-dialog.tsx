@@ -97,7 +97,8 @@ export function exportParams(
   const params = new URLSearchParams();
   for (const k of filterKeys) page.getAll(k).forEach((v) => params.append(k, v));
   if (scope === "current") {
-    for (const k of ["after", "before"]) {
+    // the page: its cursor, or its number (`p`) where the list pages by number (the orders' due sort)
+    for (const k of ["after", "before", "p"]) {
       const v = page.get(k);
       if (v) params.set(k, v);
     }

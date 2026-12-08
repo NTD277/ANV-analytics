@@ -2,7 +2,7 @@ import type { DemoHandlers } from "./types";
 
 /**
  * Demo fixtures for the orders feature — keyed by GraphQL operation name
- * (OrdersList, OrdersCount, OrderDetail, OpenOrderDisputes, OrderDisputes, OrderDisputeSearch, StaleUnfulfilled in
+ * (OrdersList, OrdersCount, OrderDetail, OpenOrderDisputes, OpenDisputeDeadlines, OrderDisputes, OrderDisputeSearch, StaleUnfulfilled in
  * lib/shopify/orders.ts; StoreAttention in lib/shopify/overview.ts: home's "Cần xử lý" chips and the Analytics
  * dispute-rate tile, counted from these same orders so the chips match the lists they open).
  *
@@ -592,6 +592,8 @@ function unescape(v: string): string {
 
 function parseSearch(q: string): Term[] {
   const terms: Term[] = [];
+  // `(id:A OR id:B …)` (orderIdGroup: the response-due filter) → one id term matching any of them
+  q = q.replace(/\(\s*(id:\d+(?:\s+OR\s+id:\d+)*)\s*\)/g, (_, group: string) => `id:${group.match(/\d+/g)!.join(",")}`);
   const re = /(-?)(?:([a-z_.]+):(<=|>=|<|>)?)?(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(\S+))/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(q))) {
@@ -693,7 +695,8 @@ function matchTerm(o: DemoOrder, t: Term): boolean | null {
     case "customer_id":
       return any((v) => o.customer?.id === v);
     case "id":
-      return compare(Number(o.legacyId), t.cmp, Number(vals[0]));
+      // a list (`id:A,B`, from an id group) matches any of its ids
+      return t.cmp ? compare(Number(o.legacyId), t.cmp, Number(vals[0])) : vals.includes(o.legacyId);
     case "current_total_price":
       return compare(o.currentTotal, t.cmp, Number(vals[0]));
     case "created_at":
@@ -987,6 +990,20 @@ export const ordersHandlers: DemoHandlers = {
     const o = all.find((x) => x.legacyId === id);
     return { order: o ? detailNode(o, all, v.withCustomer !== false) : null };
   },
+  /** Every matching order's id, newest first (listOrderIds: the due sort), paged by `after`. */
+  OrderIds: (v) => {
+    const orders = sortOrders(filterOrders(dataset(), v.query), "ID", true);
+    const n = decodeCursor(v.after);
+    const start = n == null ? 0 : orders.findIndex((o) => o.number === n) + 1;
+    const size = typeof v.first === "number" ? v.first : 250;
+    const page = orders.slice(start, start + size);
+    return {
+      orders: {
+        pageInfo: { hasNextPage: start + size < orders.length, endCursor: page.length ? encodeCursor(page[page.length - 1]) : null },
+        nodes: page.map((o) => ({ legacyResourceId: o.legacyId })),
+      },
+    };
+  },
   /** Ids of the orders with an open dispute, one search per status (getOpenDisputes). */
   OpenOrderDisputes: (v) => {
     const first = typeof v.first === "number" ? v.first : 50;
@@ -997,7 +1014,23 @@ export const ordersHandlers: DemoHandlers = {
     };
     return { needsResponse: page(v.needsResponse), underReview: page(v.underReview) };
   },
-  /** `Order.disputes` (asked only with read_shopify_payments_disputes, which the demo store doesn't list). */
+  /**
+   * One status of the disputes API with each evidence due date (getOpenDisputes with read_shopify_payments_disputes):
+   * the orders with that open chargeback, due 20–27 days after the order (a fictional rule), at 23:00 UTC like the
+   * real stores' — and not before today + 0–2 days, so today / tomorrow can have some. One page.
+   */
+  OpenDisputeDeadlines: (v) => {
+    const status = typeof v.query === "string" ? (/^status:(\w+)$/.exec(v.query)?.[1] ?? "").toUpperCase() : "";
+    const today = Math.floor(Date.now() / DAY);
+    const nodes = dataset()
+      .filter((o) => o.chargeback != null && o.chargeback === status)
+      .map((o) => {
+        const day = Math.max(Math.floor(o.createdAt / DAY) + 20 + (o.number % 8), today + (o.number % 3));
+        return { evidenceDueBy: new Date(day * DAY + 23 * 3_600_000).toISOString(), order: { legacyResourceId: o.legacyId } };
+      });
+    return { disputes: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
+  },
+  /** `Order.disputes` (asked with read_shopify_payments_disputes, which the demo store lists). */
   OrderDisputes: (v) => {
     const id = typeof v.id === "string" ? v.id.slice(v.id.lastIndexOf("/") + 1) : "";
     const o = dataset().find((x) => x.legacyId === id);

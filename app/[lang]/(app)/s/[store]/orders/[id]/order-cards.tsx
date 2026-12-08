@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { gatewayLabel } from "@/components/orders/format";
+import { dueParts, gatewayLabel } from "@/components/orders/format";
 import { channelLabel, DisputeBadge, enumLabel, PaymentBadge, RiskBadge, TransactionStatusBadge } from "@/components/orders/status";
 import { IconExternal, IconOrders } from "@/components/ui/icons";
 import { Badge, Card, cx, LinkButton, Table, Td, Th } from "@/components/ui/primitives";
@@ -221,8 +221,9 @@ export function PaymentCard({ order, ctx }: { order: OrderDetail; ctx: Ctx }) {
  * "Tranh chấp": the order's chargebacks / inquiries (getOrderDisputes), above the payment summary. Status, type when
  * known (needs read_shopify_payments_disputes), what it means for the store, and the way to answer: this app is
  * read-only, so the button opens the order in Shopify admin, where the evidence is submitted. Nothing without disputes.
+ * `due` (a DisputeDueLine, usually streamed in its own Suspense) goes under the dispute that needs a response.
  */
-export function DisputeCard({ disputes, ctx, adminUrl }: { disputes: OrderDispute[]; ctx: Ctx; adminUrl: string }) {
+export function DisputeCard({ disputes, ctx, adminUrl, due = null }: { disputes: OrderDispute[]; ctx: Ctx; adminUrl: string; due?: ReactNode }) {
   const { t } = ctx;
   if (!disputes.length) return null;
   const respond = disputes.some((d) => d.status === "NEEDS_RESPONSE");
@@ -243,6 +244,7 @@ export function DisputeCard({ disputes, ctx, adminUrl }: { disputes: OrderDisput
                   <span className="text-ink">{enumLabel(t, "disputeType", d.initiatedAs)}</span>
                 </p>
               ) : null}
+              {d.status === "NEEDS_RESPONSE" ? due : null}
               <p className="text-ink">{(t as Record<string, string>)[`disputeHint_${d.status}`] ?? enumLabel(t, "dispute", d.status)}</p>
             </li>
           ))}
@@ -255,6 +257,21 @@ export function DisputeCard({ disputes, ctx, adminUrl }: { disputes: OrderDisput
         </div>
       </div>
     </Card>
+  );
+}
+
+/**
+ * "Hạn phản hồi: 23:00 17 tháng 12, 2026 (còn 10 ngày) — …": the deadline of a dispute that needs a response
+ * (evidenceDueBy), as the admin's banner says it ("challenged automatically on …"), counted from the shop's `today`.
+ */
+export function DisputeDueLine({ iso, ctx, today }: { iso: string; ctx: Ctx; today: string }) {
+  const { t } = ctx;
+  const due = dueParts(iso, ctx.tz, ctx.lang, today, t);
+  return (
+    <p>
+      <span className="text-subdued">{t.disputeDue}: </span>
+      <span className={cx("text-ink", due.days <= 2 && "font-semibold")}>{fmt(t.disputeDueValue, { date: due.long, left: due.left })}</span>
+    </p>
   );
 }
 
